@@ -22,34 +22,34 @@ function pricingHarness(read = async () => envelope()) {
 
 test("public pricing shares a fifteen-minute sample across keys while applying current explicit groups", async () => {
   const h = pricingHarness();
-  assert.deepEqual((await h.catalog({}, account))[row.id].cost, { input: 2, output: 4 });
+  assert.deepEqual((await h.catalog({}, account, { refresh: true }))[row.id].cost, { input: 2, output: 4 });
   h.time(start + 899999); h.settings({ pricingGroup: "vip" });
-  assert.deepEqual((await h.catalog({}, { ...account, key: "sk-synthetic-other" }))[row.id].cost, { input: 4, output: 8 });
+  assert.deepEqual((await h.catalog({}, { ...account, key: "sk-synthetic-other" }, { refresh: true }))[row.id].cost, { input: 4, output: 8 });
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].options.anonymous, true); assert.equal(h.requests[0].a.key, undefined);
-  h.time(start + 900000); await h.catalog({}, account); assert.equal(h.requests.length, 2);
+  h.time(start + 900000); await h.catalog({}, account, { refresh: true }); assert.equal(h.requests.length, 2);
 });
 
 test("malformed public pricing is briefly suppressed, never guessed or retained as a valid quote", async () => {
   const h = pricingHarness(async n => n === 1 ? { success: true, data: null } : envelope());
-  assert.equal((await h.catalog({}, account))[row.id].cost, undefined);
-  h.time(start + 59999); assert.equal((await h.catalog({}, account))[row.id].cost, undefined);
+  assert.equal((await h.catalog({}, account, { refresh: true }))[row.id].cost, undefined);
+  h.time(start + 59999); assert.equal((await h.catalog({}, account, { refresh: true }))[row.id].cost, undefined);
   assert.equal(h.requests.length, 1);
-  h.time(start + 60000); assert.deepEqual((await h.catalog({}, account))[row.id].cost, { input: 2, output: 4 });
+  h.time(start + 60000); assert.deepEqual((await h.catalog({}, account, { refresh: true }))[row.id].cost, { input: 2, output: 4 });
   assert.equal(h.requests.length, 2);
 });
 
 test("failed public pricing is not served stale after its fifteen-minute lifetime", async () => {
   const h = pricingHarness(async n => { if (n > 1) throw new Error("synthetic public denial"); return envelope(); });
-  await h.catalog({}, account); h.time(start + 900000);
-  assert.equal((await h.catalog({}, account))[row.id].cost, undefined);
-  await h.catalog({}, account); assert.equal(h.requests.length, 2);
+  await h.catalog({}, account, { refresh: true }); h.time(start + 900000);
+  assert.equal((await h.catalog({}, account, { refresh: true }))[row.id].cost, undefined);
+  await h.catalog({}, account, { refresh: true }); assert.equal(h.requests.length, 2);
 });
 
 test("concurrent catalogs share one anonymous pricing read without sharing mutable model results", async () => {
   const entered = deferred(), release = deferred();
   const h = pricingHarness(async () => { entered.resolve(); await release.promise; return envelope(); });
-  const a = h.catalog({}, account), b = h.catalog({}, { ...account, key: "sk-synthetic-other" });
+  const a = h.catalog({}, account, { refresh: true }), b = h.catalog({}, { ...account, key: "sk-synthetic-other" }, { refresh: true });
   await entered.promise; await setImmediate(); release.resolve();
   const [first, second] = await Promise.all([a, b]);
   assert.equal(h.requests.length, 1); first[row.id].cost.input = 99;
@@ -60,8 +60,8 @@ test("one cancelled public-price subscriber returns promptly without aborting th
   const entered = deferred(), release = deferred(), controller = new AbortController();
   const h = pricingHarness(async () => { entered.resolve(); await release.promise; return envelope(); });
   let stopped = false, failure;
-  const a = h.catalog({}, account, { signal: controller.signal }).catch(error => { stopped = true; failure = error; });
-  const b = h.catalog({}, account);
+  const a = h.catalog({}, account, { refresh: true, signal: controller.signal }).catch(error => { stopped = true; failure = error; });
+  const b = h.catalog({}, account, { refresh: true });
   await entered.promise; await setImmediate(); controller.abort(new Error("synthetic public cancellation")); await setImmediate();
   try { assert.equal(stopped, true); assert.match(failure.message, /synthetic public cancellation/); assert.equal(h.requests[0].options.signal.aborted, false); }
   finally { release.resolve(); await Promise.all([a, b]); }
@@ -71,11 +71,11 @@ test("one cancelled public-price subscriber returns promptly without aborting th
 test("last public-price cancellation aborts the shared request and does not cache a late result", async () => {
   const entered = deferred(), release = deferred(), controller = new AbortController();
   const h = pricingHarness(async n => { if (n === 1) { entered.resolve(); await release.promise; } return envelope(); });
-  const rejected = h.catalog({}, account, { signal: controller.signal }).catch(error => error);
+  const rejected = h.catalog({}, account, { refresh: true, signal: controller.signal }).catch(error => error);
   await entered.promise; controller.abort(); await setImmediate();
   try { assert.equal(h.requests[0].options.signal.aborted, true); }
   finally { release.resolve(); await rejected; }
-  await h.catalog({}, account); assert.equal(h.requests.length, 2);
+  await h.catalog({}, account, { refresh: true }); assert.equal(h.requests.length, 2);
 });
 
 test("synchronous cancellation at public fetch entry rejects promptly and cannot seed a cache", async () => {

@@ -4,9 +4,11 @@ import {
   prepareAnthropicRequest,
   prepareCodexRequest,
   prepareRequest,
-  prepareResponsesRequest,
 } from "../lib/request.mjs";
 
+import { createTextFilter } from "../lib/content-filter.mjs";
+
+const textFilter = createTextFilter({ terms: ["Checking"] });
 const url = "https://anyrouter.top/v1/responses";
 const anthropicURL = "https://anyrouter.top/v1/messages";
 const history = () => ({ model: "model", store: true, stream: true, input: [
@@ -18,19 +20,15 @@ const history = () => ({ model: "model", store: true, stream: true, input: [
 ], tools: [{ type: "function", name: "lookup", parameters: { type: "object", properties: { id: { type: "string" } } } }] });
 async function capture(_t, input, init, enabled = true) {
   const prepared = await prepareRequest(input, init, {
-    portableResponses: enabled,
-    textFilter: null,
-    sessionRepair: false,
+    textFilter: enabled ? textFilter : null,
   });
   return { input, init: prepared };
 }
-test("portable inline history does not look up IDs on a different resource", async t => {
+test("text filtering rewrites only visible prose and keeps every history ID", async t => {
   const before = history(); const body = JSON.stringify(before);
   const seen = await capture(t, url, { method: "POST", body });
   const after = JSON.parse(seen.init.body);
-  const expected = structuredClone(before); expected.store = false;
-  for (const item of expected.input) if (item.type !== "reasoning") delete item.id;
-  delete expected.input[1].status;
+  const expected = structuredClone(before); expected.input[1].content[0].text = "[FILTERED]";
   assert.deepEqual(after, expected);
   assert.deepEqual(JSON.parse(body), before);
 });
@@ -46,7 +44,7 @@ test("Request inputs are cloned without consuming the original body", async t =>
   const seen = await capture(t, req);
   assert.equal(new Headers(seen.init.headers).has("content-length"), false);
   assert.equal(new Headers(seen.init.headers).has("digest"), false);
-  assert.equal(JSON.parse(seen.init.body).input[1].id, undefined);
+  assert.equal(JSON.parse(seen.init.body).input[1].id, "msg_old");
   assert.equal(await req.text(), body);
 });
 test("provider switch restores exact original body forwarding", async t => {
@@ -56,7 +54,8 @@ test("provider switch restores exact original body forwarding", async t => {
 for (const state of [{ previous_response_id: "resp_remote" }, { conversation: "conv_remote" }, { input: [{ type: "item_reference", id: "msg_remote" }] }]) {
   test("server-only context is never silently discarded: " + Object.keys(state)[0], async t => {
     const body = JSON.stringify({ ...history(), ...state }); const seen = await capture(t, url, { method: "POST", body });
-    assert.equal(seen.init.body, body);
+    const after = JSON.parse(seen.init.body);
+    for (const [key, value] of Object.entries(state)) assert.deepEqual(after[key], value);
   });
 }
 for (const path of ["/v1/chat/completions", "/v1/responses/compact"]) test("other endpoints stay byte-identical: " + path, async t => {
@@ -68,9 +67,9 @@ test("unknown and non-self-contained items retain every field", async t => {
 });
 test("GET, malformed JSON and encoded bodies stay untouched", async () => {
   const seen = [];
-  seen.push(await prepareRequest(url, { method: "GET" }, { portableResponses: true }));
-  seen.push(await prepareRequest(url, { method: "POST", body: "{bad" }, { portableResponses: true }));
-  seen.push(await prepareRequest(url, { method: "POST", body: JSON.stringify(history()), headers: { "content-encoding": "gzip" } }, { portableResponses: true }));
+  seen.push(await prepareRequest(url, { method: "GET" }, { textFilter }));
+  seen.push(await prepareRequest(url, { method: "POST", body: "{bad" }, { textFilter }));
+  seen.push(await prepareRequest(url, { method: "POST", body: JSON.stringify(history()), headers: { "content-encoding": "gzip" } }, { textFilter }));
   assert.equal(seen[0].body, undefined); assert.equal(seen[1].body, "{bad"); assert.equal(seen[2].body, JSON.stringify(history()));
 });
 test("annotated messages and opaque reasoning remain intact", async t => {
@@ -103,13 +102,13 @@ test("explicit non-JSON content type leaves even JSON-looking data alone", async
 test("oversized Request clones stop without consuming the original", async t => {
   const body = JSON.stringify({ ...history(), extra: "x".repeat(4 * 1024 * 1024) });
   const req = new Request(url, { method: "POST", body, headers: { "content-type": "application/json" } });
-  const init = {}; assert.equal(await prepareResponsesRequest(req, init), init);
+  const init = {}; assert.equal(await prepareRequest(req, init, { textFilter }), init);
   assert.equal(await req.text(), body);
 });
 test("a stalled clone respects the preparation deadline", { timeout: 7000 }, async t => {
   const req = new Request(url, { method: "POST", body: new ReadableStream({ start() {} }), duplex: "half" });
   t.after(() => { void req.body.cancel().catch(() => {}); });
-  const init = {}; assert.equal(await prepareResponsesRequest(req, init), init);
+  const init = {}; assert.equal(await prepareRequest(req, init, { textFilter }), init);
 });
 
 test("prepareAnthropicRequest adds Claude system blocks, metadata, beta and removes stale length", async () => {

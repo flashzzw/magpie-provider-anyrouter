@@ -163,7 +163,7 @@ test("only empty output logprobs qualify and unknown metadata stays byte-identic
     assert.equal(result.replacements, 0, JSON.stringify(part));
     assert.equal(result.body, body, JSON.stringify(part));
     const init = { method: "POST", headers: { "content-md5": "unchanged" }, body: JSON.stringify(body, null, 2) + "\n" };
-    const prepared = await prepareRequest(url, init, { portableResponses: false, textFilter: filter() });
+    const prepared = await prepareRequest(url, init, { textFilter: filter() });
     assert.equal(prepared, init, JSON.stringify(part));
     assert.equal(prepared.body, init.body);
   }
@@ -183,7 +183,7 @@ test("empty output logprobs do not broaden roles or change protected prose bytes
   for (const text of ["public words", "`private-term`", "```\nprivate-term\n```", "> ```\n> private-term\n> ```", "    private-term"]) {
     const body = { input: [{ role: "assistant", content: [{ type: "output_text", text, logprobs: [] }] }] };
     const init = { method: "POST", body: JSON.stringify(body, null, 2) + "\n" };
-    assert.equal(await prepareRequest(url, init, { portableResponses: false, textFilter: filter() }), init, text);
+    assert.equal(await prepareRequest(url, init, { textFilter: filter() }), init, text);
   }
 });
 
@@ -203,46 +203,23 @@ test("missing or empty local configuration does nothing; malformed and oversized
   }
 });
 
-test("output text with empty logprobs is filtered while portable replay is off", async () => {
+test("output text with empty logprobs is filtered without changing history IDs", async () => {
   const message = {
     id: "msg_synthetic", type: "message", status: "completed", role: "assistant", phase: "commentary",
     content: [{ type: "output_text", text: "private-term hello", annotations: [], logprobs: [] }],
   };
   const init = { method: "POST", body: JSON.stringify({ input: [message], store: true }) };
-  const prepared = await prepareRequest(url, init, { portableResponses: false, textFilter: filter() });
+  const prepared = await prepareRequest(url, init, { textFilter: filter() });
   assert.deepEqual(JSON.parse(prepared.body), {
     input: [{ ...message, content: [{ ...message.content[0], text: "[FILTERED] hello" }] }], store: true,
   });
   assert.equal(JSON.parse(init.body).input[0].content[0].text, "private-term hello");
 });
 
-test("request option combinations keep empty-logprobs filtering and replay independent", async () => {
-  const message = { id: "msg_synthetic", type: "message", status: "completed", role: "assistant", phase: "commentary",
-    content: [{ type: "output_text", text: "private-term", annotations: [], logprobs: [] }] };
-  for (const portableResponses of [false, true]) for (const textFilter of [false, true]) {
-    const label = JSON.stringify({ portableResponses, textFilter });
-    const init = { method: "POST", body: JSON.stringify({ input: [message], store: true }, null, 2) + "\n" };
-    const options = { portableResponses, textFilter: textFilter ? filter() : null };
-    const prepared = await prepareRequest(url, init, options);
-    const text = textFilter ? "[FILTERED]" : "private-term";
-    const expectedMessage = portableResponses
-      ? { type: "message", role: "assistant", phase: "commentary", content: [{ ...message.content[0], text }] }
-      : { ...message, content: [{ ...message.content[0], text }] };
-    assert.deepEqual(JSON.parse(prepared.body), { input: [expectedMessage], store: !portableResponses }, label);
-    if (!portableResponses && !textFilter) assert.equal(prepared, init, label);
-    assert.equal(await prepareRequest(url, prepared, options), prepared, `${label} is idempotent`);
-    assert.equal(JSON.parse(init.body).input[0].content[0].text, "private-term", label);
-  }
-  const defaults = JSON.parse((await prepareRequest(url, { method: "POST", body: JSON.stringify({ input: [message] }) }, { textFilter: filter() })).body);
-  assert.equal(defaults.input[0].content[0].text, "[FILTERED]");
-  assert.equal(defaults.input[0].id, undefined);
-  assert.equal(defaults.store, false);
-});
-
-test("request filtering is independent of portable replay and removes only stale integrity headers", async () => {
+test("request filtering removes only stale integrity headers", async () => {
   const controller = new AbortController();
   const init = { method: "POST", body: JSON.stringify({ input: "private-term", store: true }), signal: controller.signal, headers: { "content-type": "application/json", "content-length": "50", "content-md5": "old", digest: "old", "content-digest": "old", "x-session-id": "stable" } };
-  const after = await prepareRequest(url, init, { portableResponses: false, textFilter: filter() });
+  const after = await prepareRequest(url, init, { textFilter: filter() });
   assert.deepEqual(JSON.parse(after.body), { input: "[FILTERED]", store: true });
   assert.equal(after.signal, controller.signal);
   for (const name of ["content-length", "content-md5", "digest", "content-digest"]) assert.equal(after.headers.has(name), false);
@@ -268,31 +245,11 @@ test("cloned Request filtering preserves the original stream", async () => {
   assert.equal(await request.text(), body);
 });
 
-test("filtering and inline replay compose without dropping call IDs or changing opaque reasoning", async () => {
+test("filtering preserves history IDs and opaque reasoning", async () => {
   const body = { input: [{ type: "message", role: "assistant", id: "msg_old", content: [{ type: "output_text", text: "private-term", annotations: [] }] }, { type: "reasoning", id: "rs_old", encrypted_content: "private-term", summary: [] }] };
   const result = JSON.parse((await prepareRequest(url, { method: "POST", body: JSON.stringify(body) }, { textFilter: filter() })).body);
-  assert.equal(result.input[0].id, undefined); assert.equal(result.input[0].content[0].text, "[FILTERED]");
-  assert.equal(result.store, false); assert.deepEqual(result.input[1], body.input[1]);
-});
-
-test("preloaded filter is applied independently of portable replay in all four combinations", async () => {
-  const message = { id: "msg_synthetic", type: "message", status: "completed", role: "assistant",
-    content: [{ type: "output_text", text: "private-term", annotations: [], logprobs: [] }] };
-  for (const portableResponses of [false, true]) for (const textFilter of [false, true]) {
-    const label = JSON.stringify({ portableResponses, textFilter });
-    const init = { method: "POST", body: JSON.stringify({ input: [message], store: true }, null, 2) + "\n" };
-    const prepared = await prepareRequest(url, init, {
-      portableResponses,
-      textFilter: textFilter ? filter() : null,
-    });
-    const text = textFilter ? "[FILTERED]" : "private-term";
-    const expectedMessage = portableResponses
-      ? { type: "message", role: "assistant", content: [{ ...message.content[0], text }] }
-      : { ...message, content: [{ ...message.content[0], text }] };
-    assert.deepEqual(JSON.parse(prepared.body), { input: [expectedMessage], store: !portableResponses }, label);
-    if (!portableResponses && !textFilter) assert.equal(prepared, init, label);
-    assert.equal(JSON.parse(init.body).input[0].content[0].text, "private-term", label);
-  }
+  assert.equal(result.input[0].id, "msg_old"); assert.equal(result.input[0].content[0].text, "[FILTERED]");
+  assert.equal(result.store, undefined); assert.deepEqual(result.input[1], body.input[1]);
 });
 
 test("a loaded filter is a snapshot: later file edits do not change it, and null disables it", async t => {

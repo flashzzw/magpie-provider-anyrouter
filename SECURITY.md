@@ -6,7 +6,7 @@
 
 | 数据 | 用途 | 保存 |
 | --- | --- | --- |
-| AnyRouter PAT | 官方 `GET /api/user/self`、有界消费日志、签到 `GET/POST /api/user/checkin`、显式授权的模型 Key 导入 | 宿主账号 refresh 的 `browserAccessToken`，仅本人 UID 验证后写入 |
+| AnyRouter PAT | 官方 `GET /api/user/self`、有界消费日志、显式授权的模型 Key 导入 | 宿主账号 refresh 的 `browserAccessToken`，仅本人 UID 验证后写入 |
 | 模型 API Key | 官方模型路径的推理与模型列表 | 宿主原生 `key` 或 OAuth 记录 `access` |
 | 临时 WAF/edge Cookie | 同一站点操作内的挑战与跳转 | 仅内存，不持久化 |
 | 旧密码／旧系统令牌／旧 OAuth RT | 已不由本分支使用 | 不读取、不保存；旧记录本地提示重新连接 |
@@ -19,12 +19,13 @@
 - 站点请求只接受 Authorization Bearer PAT；没有 Cookie、密码、旧系统令牌或 OAuth 回退。
 - 只读 GET 遇到唯一、已知的 40-hex `arg1` 挑战最多重试一次；未知挑战、CAPTCHA 和 WAF 页面交还用户，不执行 HTML 中的 JavaScript。
 - 每个站点操作使用独立内存 Cookie jar；PAT 请求只接收 `acw_tc`、`acw_sc__v2`、`cdn_sec_tc` 三种 edge Cookie，域名、路径、大小和固定期限校验不变。Cookie 只在同一操作内使用，操作结束丢弃；不保存登录或刷新 Cookie，也不发送到模型接口。
-- 所有 POST 单次发送，不重放；签到 POST 仅在状态明确为“已开启且今日未签到”后发送一次。
+- 读取完整 Key 的 POST 只在核对 UID 和 Key 归属后单次发送。
 - 站点限流在所有控制台账号和匿名价格请求间共享冷却，不用于阻断模型推理。
 
 ## 模型访问
 
 - 模型请求只使用模型 Key，按协议限制到官方模型接口；重定向、外域、URL 凭据和未知路径在发送前拒绝。
+- 暂停模型 Key 只写当前 Magpie 账号。该账号的模型发现和推理均在发送前校验启用状态。
 - 不自动重试、不创建/轮换 Key、不执行远端 JavaScript、不启动代理。
 - 只配置 PAT 而无模型 Key 的账号不能推理；只配置模型 Key 的原生记录没有站点能力。
 
@@ -34,4 +35,4 @@
 
 ## 验证范围
 
-离线测试使用合成凭据和本地夹具，不代表真实 PAT、真实签到或真实模型计费请求已经验证。线上操作需用户明确授权。
+离线测试限于合成凭据和本地夹具。线上操作需用户明确授权。

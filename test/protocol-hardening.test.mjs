@@ -45,7 +45,7 @@ for (const item of [
  {type:"function_call",id:"fc_opaque",call_id:"synthetic",name:"lookup",arguments:"{}",encrypted_function_args:"opaque"},
  {type:"message",id:"msg_signed_part",role:"user",content:[{type:"input_text",text:"keep",signature:"opaque"}]},
  {type:"message",id:"msg_file_ref",role:"user",content:[{type:"input_file",file_id:"file_resource_only"}]},
-]) test(`portable history does not detach signed or resource-only contents: ${item.id}`,async()=>{
+]) test(`request preparation preserves signed or resource-only contents: ${item.id}`,async()=>{
  const init={method:"POST",body:JSON.stringify({store:true,input:[item]})};
  const after=await prepareRequest(url,init);
  assert.equal(after,init,"opaque contents are not proven complete inline history");
@@ -64,9 +64,6 @@ for (const first of [
 test("Codex default compatibility does not invent a reasoning effort",async()=>{
  const after=JSON.parse((await prepareCodexRequest(url,{method:"POST",body:JSON.stringify({input:"synthetic"})})).body);
  assert.equal(after.reasoning,undefined);
-});
-for(const type of ["function_call_output","custom_tool_call_output"])test(`detaching server context rejects orphan ${type}`,async()=>{
- await assert.rejects(prepareRequest(url,{method:"POST",body:JSON.stringify({previous_response_id:"resp_synthetic",input:[{type,call_id:"missing",output:"synthetic"}]})},{sessionRepair:true}),{code:"anyrouter_session_repair_opaque_tool"});
 });
 test("Anthropic body and beta URL change together; GET requests do not transform",async()=>{
  const body=JSON.stringify({system:"synthetic",messages:[]});

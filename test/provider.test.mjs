@@ -95,20 +95,15 @@ test("the plugin exposes separate daily-spend defaults without a legacy retry fi
   const hooks = await createProvider();
   assert.deepEqual(hooks.auth.options.map(option => option.key), [
     "site-pat-today-spend",
-    "site-external-usage",
     "send-codex-headers",
     "claude-code-compat",
-    "portable-responses",
     "text-filter",
-    "codex-session-repair",
     "request-diagnostics"
   ]);
-  assert.equal(hooks.auth.options.find(option => option.key === "codex-session-repair").default, false);
-  assert.equal(hooks.auth.options.find(option => option.key === "codex-session-repair").confirm !== undefined, true);
   assert.equal(hooks.auth.options.some(option => option.key === "conditional-history-filter"), false);
 });
 
-test("PAT login verifies the UID read-only and leaves check-in to the host", async () => {
+test("PAT login verifies the UID without additional account operations", async () => {
   const pat = `nap_${"SyntheticProvider".padEnd(43, "x")}`;
   const h = harness([
     json({ id: 123, username: "alice", email: "alice@example.test" })
@@ -265,12 +260,9 @@ test("the published plugin entry builds the same provider without an internal re
   assert.equal(hooks.auth.methods.length, 1);
   assert.deepEqual(hooks.auth.options.map(option => option.key), [
     "site-pat-today-spend",
-    "site-external-usage",
     "send-codex-headers",
     "claude-code-compat",
-    "portable-responses",
     "text-filter",
-    "codex-session-repair",
     "request-diagnostics"
   ]);
   let upstream = 0;
@@ -349,66 +341,24 @@ test("claude-code-compat controls the Anthropic system, metadata and context-man
   assert.equal(off.context_management, undefined);
 });
 
-test("portable-responses inlines portable history and preserves opaque references", async () => {
-  const run = async (portable, input) => {
-    const calls = [];
-    const hooks = await createProvider({ magpie: { option: (provider, key) => key === "portable-responses" ? portable : false } }, {}, {
-      fetchImpl: async (target, init) => { calls.push({ target, init }); return Response.json({ ok: true }); }
-    });
-    const loaded = await hooks.auth.loader(async () => stored(), { models: {} });
-    const response = await loaded.fetch("https://anyrouter.top/v1/responses", {
-      method: "POST",
-      body: JSON.stringify({ model: "gpt-5-codex", input })
-    });
-    return { response, body: calls.length ? JSON.parse(calls[0].init.body) : null };
-  };
-  const portable = [{ type: "message", id: "msg_1", role: "user", content: "hi" }];
-  const on = await run(true, portable);
-  assert.equal(on.body.input[0].id, undefined);
-  assert.equal(on.body.store, false);
-  const off = await run(false, portable);
-  assert.equal(off.body.input[0].id, "msg_1", "the original body is preserved when inlining is off");
-  const reference = [{ type: "item_reference", id: "item_1" }];
-  const kept = await run(true, reference);
-  assert.equal(kept.body.input[0].type, "item_reference", "references are preserved, not silently dropped");
-});
-
-test("codex-session-repair only strips resource bindings when explicitly enabled", async () => {
-  const input = [{ type: "message", id: "msg_1", role: "user", content: "hi" }];
-  const run = async repair => {
-    const calls = [];
-    const hooks = await createProvider({ magpie: { option: (provider, key) => key === "codex-session-repair" ? repair : true } }, {}, {
-      fetchImpl: async (target, init) => { calls.push({ target, init }); return Response.json({ ok: true }); }
-    });
-    const loaded = await hooks.auth.loader(async () => stored(), { models: {} });
-    const response = await loaded.fetch("https://anyrouter.top/v1/responses", {
-      method: "POST",
-      body: JSON.stringify({ model: "gpt-5-codex", input, previous_response_id: "resp_old" })
-    });
-    return { response, body: calls.length ? JSON.parse(calls[0].init.body) : null };
-  };
-  const off = await run(false);
-  assert.equal(off.body.previous_response_id, "resp_old");
-  assert.equal(off.body.input[0].id, "msg_1", "no inlining while a server reference is present");
-  const on = await run(true);
-  assert.equal(on.body.previous_response_id, undefined);
-  assert.equal(on.body.store, false);
-
-  const opaque = await (async () => {
-    const calls = [];
-    const hooks = await createProvider({ magpie: { option: (provider, key) => key === "codex-session-repair" } }, {}, {
-      fetchImpl: async (target, init) => { calls.push({ target, init }); return Response.json({ ok: true }); }
-    });
-    const loaded = await hooks.auth.loader(async () => stored(), { models: {} });
-    const response = await loaded.fetch("https://anyrouter.top/v1/responses", {
-      method: "POST",
-      body: JSON.stringify({ model: "gpt-5-codex", input: [{ type: "item_reference", id: "item_1" }] })
-    });
-    return { response, calls };
-  })();
-  assert.equal(opaque.response.status, 400);
-  assert.equal((await opaque.response.json()).error.code, "anyrouter_session_repair_empty_input");
-  assert.equal(opaque.calls.length, 0, "an unrecoverable repair fails locally instead of sending a truncated body");
+test("the provider preserves middleware-filtered history and explicit include", async () => {
+  const body = { model: "gpt-future", store: false, include: [], input: [
+    { type: "message", role: "assistant", id: "local-message", content: [{ type: "output_text", text: "history" }] },
+    { type: "function_call", call_id: "call_current", name: "lookup", arguments: "{}" },
+    { type: "function_call_output", call_id: "call_current", output: "result" },
+  ] };
+  const h = harness([Response.json({ output: [] })]);
+  const hooks = await createProvider({ magpie: { option: (_provider, name) => name === "codex-session-repair" ? true : undefined } }, {}, { fetchImpl: h.fetchImpl });
+  const loaded = await hooks.auth.loader(async () => stored(), { models: {} });
+  await loaded.fetch("https://anyrouter.top/v1/responses", { method: "POST", body: JSON.stringify(body) });
+  assert.equal(h.calls.length, 1);
+  const sent = JSON.parse(h.calls[0].init.body);
+  assert.deepEqual(sent.input, body.input);
+  assert.deepEqual(sent.include, []);
+  assert.equal(sent.store, false);
+  assert.ok(sent.client_metadata);
+  assert.equal(hooks.auth.checkin, undefined);
+  assert.equal(hooks.auth.calls, undefined);
 });
 
 test("text-filter stays inert without a local word list and never rewrites ordinary prose", async () => {

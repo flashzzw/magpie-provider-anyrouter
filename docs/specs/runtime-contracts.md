@@ -17,12 +17,11 @@ createLoginMethods({site, now = Date.now})
 createModelClient({fetchImpl, now, getConfig, option, retryAfterSeconds})(getAuth, provider)
 createSiteClient({fetchImpl, timeoutMs, now}).openSession(account, {signal})
 createAccountOperations({site, client, timeoutMs, now}).run(action, getAuth, provider, signal, work)
-createCatalog({site, explicit, compatibility, fetchImpl, loadRegistry})(provider, account, {signal})
+createCatalog({site, explicit, compatibility, fetchImpl, loadRegistry})(provider, account, {signal, refresh})
 explainResponse(response, {retryAfterSeconds, signal, account, protocol})
 verifyTokenCountResponse(response, {signal})
-readExternalCalls(op, account, {since, signal, check, now, quotaPerUnit})
-auth.calls(getAuth, provider, {since, signal}) // {calls:[{rid,t,model,in,out,cache_read,cache_write,cost?}]}
-prepareRequest(input, init, {portableResponses, textFilter, sessionRepair})
+auth.action(getAuth, provider, {id, signal}) // pause-model-key | resume-model-key
+prepareRequest(input, init, {textFilter})
 formatUSD(integerQuota, positiveSafeIntegerRate)
 ```
 
@@ -38,15 +37,17 @@ MAGPIE_TEST_HOST=/absolute/native/host.js MAGPIE_TEST_BINARY=/absolute/native/ma
 ```
 
 Only installed runtimes are used. Windows child-process variables use native absolute paths such as `C:/...`, not MSYS `/c/...` values.
+Set `MAGPIE_TEST_HISTORY` to the installed `codex-history.middleware.js` entry to test direct provider and routing group requests through the native gateway. The integration tests use isolated storage and loopback fixtures.
 
 ## 3. Contracts
 
 ### Account and credential state
 
 - Only PAT accounts (`mode:"access-token"`) have site capability. The PAT is stored in `browserAccessToken`; a model key is stored separately in host `key` or OAuth `access`.
-- A native `type:"api"` record with a valid model key remains readable for inference only; it has no site usage or check-in capability.
+- A native `type:"api"` record with a valid model key remains readable for inference and model billing compatibility.
 - Old OAuth/password records, `session`/`legacy-session`, flat metadata and opaque system tokens are rejected locally with a reconnection message; they never become empty accounts or trigger a network request.
-- New login gets a new `loginGeneration`. Persist may patch only `lastCheckinDay`, `lastCheckin`, `username` and `email`. No Cookie jar, password, OAuth RT or login refresh state is persisted.
+- New login gets a new `loginGeneration`. Persist may patch `modelKeyEnabled`, `username` and `email`. Cookie jars and retired login credentials stay out of saved state.
+- Stored PAT accounts with a usable model Key default to enabled unless `modelKeyEnabled` is `false`. An action updates only the current account and retains the stored Key and PAT. A Keyless or native API account offers no Key action.
 - `credentialSnapshot` protects queued work; host-only outer fields are preserved from the latest raw auth.
 - Keyless PAT login retains the existing `AnyRouter <UID>（PAT 只读）` host account identity across reconnects. This stable identifier is not a capability restriction.
 
@@ -55,26 +56,27 @@ Only installed runtimes are used. Windows child-process variables use native abs
 - The only visible method is `PAT 连接`, type `oauth` with `method:auto`, prompt order: `accessToken`, `importModelKey`, `modelKey`, `keyId`.
 - The PAT must match `^nap_[A-Za-z0-9]{43}$`. The form supports optional expected UID, optional complete model key, unique-candidate import, or explicit Key ID import.
 - Login opens the official `/api/user/self`, verifies the returned UID, optionally imports one complete Key, and saves the PAT account. No password, OAuth callback, Chromium window or RT is involved.
-- Login does not run check-in or imply a reward.
 
-### Site HTTP and check-in
+### Site HTTP and usage
 
 - All site requests use Authorization Bearer PAT. No `New-Api-User`, browser Cookie or opaque-token fallback is sent.
-- Read routes are limited to `/api/user/self`, bounded `/api/log/self` consumption queries, and explicit PAT Key import. The only write paths are the one-shot check-in POST and the explicitly authorized Key reveal.
-- Check-in uses `GET /api/user/checkin` then at most one `POST /api/user/checkin`; it requires `wallet:read` and `wallet:write`. Missing scope, disabled check-in, ambiguous status, wrong UID or already-checked state never cause a partial POST.
+- PAT routes are limited to `/api/user/self`, bounded same-day `/api/log/self` consumption queries, and explicit PAT Key import. The only approved POST reveals one existing Key after UID and ownership validation. Anonymous site reads are limited to `/api/pricing` and `/api/status`.
 - All POSTs are single-shot. Only a known read-only `arg1` challenge may retry once; no remote JavaScript is executed.
 - Site error messages collect only textual `message_key`, `message`, `error.message` and `msg`; objects and other values are ignored. Specific credential errors retain priority over incidental business-limit wording. No message field becomes executable source.
 - PAT operations accept only `acw_tc`, `acw_sc__v2` and `cdn_sec_tc` edge cookies in their private in-memory jar. Domain/path, deletion, fixed receipt-time expiry and existing size limits remain enforced; jars are neither persisted nor reused across operations, and authentication cookies are excluded.
 - Site 429 / explicit rate-limit responses share a bounded cooldown across console accounts and anonymous pricing; inference is not blocked.
-- Check-in checks cancellation before reading credentials and again before parsing the returned record or reporting an unsupported account. Cancellation at either preflight check retains the caller's abort reason and performs no site request or save.
+- Account operations check cancellation before and after reading credentials. A cancelled preflight retains the caller's abort reason and performs zero site requests and saves.
 - Usage samples are fresh for less than 15 seconds from self completion; at 15 seconds they require a new read. Credentials, daily option and Beijing date remain part of cache isolation. During cooldown, samples younger than five minutes may appear only as labeled historical text, without top-level or numeric routing balance.
 
 ### Model transport
 
 - Model requests use only the model API key; PAT/Cookie/`New-Api-User` never enter model traffic.
-- Loader blocks site-only accounts with `anyrouter_missing_api_key`; changed credentials return 409; exactly one upstream fetch per request and no internal retry.
+- Loader blocks site-only accounts with `anyrouter_missing_api_key`, paused Keys with `anyrouter_model_key_paused`, and changed credentials with 409. It checks state again immediately before fetch and sends each valid request once.
+- Model discovery asks the upstream only when `refresh === true` and inference is enabled. Successful directories, including empty ones, are cached in-process per account and Key. An ordinary listing reads the cache or local declarations and explicit config. Refresh failures preserve the last successful directory.
+- Codex History Filter owns history portability. The provider applies the configured text filter and protocol fields while preserving middleware-processed history and explicit `include`.
 - Responses, Messages and Gemini routes use their declared SDK/base and official model paths; unknown paths/origins and URL credentials are rejected before fetch.
 - Bounded diagnostics may unwrap one outer array containing one explicit `error` object, including JSON delivered under SSE headers. Normal, nested and multi-element arrays, semantic output and business failures retain their original bytes. Existing 64 KiB/2-second JSON and 64 KiB/15-second SSE inspection limits, cancellation, pending-read replay and upstream wait precedence remain unchanged. No model identity inspection, complete-success buffering or automatic retry is added.
+- An explicit HTTP 429 `Channel concurrent session limit reached` or `Too many concurrent sessions` error becomes a rate-limit diagnostic with redacted upstream detail and a standard `Retry-After`. Both phrases may carry the `AnyRouter:` prefix, the `, please retry later` suffix, and a request ID. A valid standard value takes priority, a millisecond hint rounds up to whole seconds, and `retryAfterSeconds` supplies the fallback. Magpie can retry direct and grouped plugin routes within its existing patience budget. Each provider fetch remains single-shot.
 
 ### Package and host
 
@@ -83,6 +85,6 @@ Only installed runtimes are used. Windows child-process variables use native abs
 
 ## 4. Good / Base / Bad Cases
 
-- Good: PAT self verifies UID; quota uses bounded consume logs; check-in uses PAT once and never replays the POST.
+- Good: PAT self verifies UID, quota uses bounded consume logs, and a paused Key can be restored from the same account.
 - Base: unconnected provider displays declarations; model-key-only native record has inference but no console capability; old OAuth record fails locally with no request.
-- Bad: use a Cookie or opaque token after PAT rejection; send a model key to a site route; retry a check-in POST or import a key without explicit consent.
+- Bad: use a Cookie or opaque token after PAT rejection, send a model key to a site route, or import a Key without explicit consent.

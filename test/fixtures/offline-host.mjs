@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 
 export const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -44,45 +46,20 @@ export async function openOfflineFixture(bun) {
   const state = { listMode: "success", rows: [
     { id: "fixture-responses", supported_endpoint_types: ["responses"], context_length: 10000 },
     { id: "fixture-messages", supported_endpoint_types: ["anthropic"], context_length: 10000 },
-  ], prices: [], groupRatios: { default: 1 }, tokens: [], logs: undefined };
+  ], prices: [], groupRatios: { default: 1 }, logs: undefined };
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://127.0.0.1");
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      requests.push({ method: req.method, path: url.pathname, query: url.search, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") });
+      requests.push({ method: req.method, path: url.pathname, query: url.search, headers: req.headers, body: Buffer.concat(chunks).toString("utf8"), receivedAt: performance.now() });
       const send = (data, status = 200, headers = {}) => {
         res.writeHead(status, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(data));
       };
       if (req.headers["x-test-upstream-origin"] !== "https://anyrouter.top" || req.headers["x-test-redirect-policy"] !== "manual") {
         return send({ success: false, message: "Offline fixture boundary was not active" }, 500);
       }
-      if (url.pathname === "/api/status") return send({ success: true, data: { turnstile_check: false, quota_per_unit: 500000,
-        ...(state.modernPasswordLogin ? { password_login_enabled: true, password_login_encryption_enabled: false } : {}) } });
-      if (url.pathname === "/api/user/login" && req.method === "POST") {
-        if (!state.modernPasswordLogin) return send({ success: false, message: "modern password login required" }, 400);
-        const exp = Math.floor(Date.now() / 1000) + 900;
-        state.refreshSID = "11111111-2222-4333-8444-555555555555";
-        state.refreshExpires = Math.floor(Date.now() / 1000) + 86400;
-        state.refreshToken = `${state.refreshSID}.${"a".repeat(64)}`;
-        state.browserBearer = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ exp, sid: state.refreshSID, sub: "123" })).toString("base64url")}.synthetic-signature`;
-        return send({ success: true, data: { access_token: state.browserBearer, token_type: "Bearer", access_expires_at: exp, user: profile,
-          session: { sid: state.refreshSID, expires_at: state.refreshExpires } } }, 200,
-          { "set-cookie": `new_api_refresh=${state.refreshToken}; Path=/api/user/auth; HttpOnly; SameSite=Strict; Max-Age=86400` });
-      }
-      if (url.pathname === "/api/user/auth/refresh") {
-        if (req.method !== "POST" || !state.refreshToken || req.headers.cookie !== `new_api_refresh=${state.refreshToken}` ||
-            req.headers["x-auth-session"] !== state.refreshSID || req.headers.authorization || req.headers.origin !== "https://anyrouter.top") {
-          return send({ success: false, code: "AUTH_UNAUTHORIZED" }, 401);
-        }
-        const exp = Math.floor(Date.now() / 1000) + 900;
-        state.refreshToken = `${state.refreshSID}.${"b".repeat(64)}`;
-        state.browserBearer = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ exp, sid: state.refreshSID, sub: "123" })).toString("base64url")}.synthetic-renewed`;
-        return send({ success: true, data: { access_token: state.browserBearer, token_type: "Bearer", access_expires_at: exp, user: profile,
-          session: { sid: state.refreshSID, expires_at: state.refreshExpires } } }, 200,
-          { "set-cookie": `new_api_refresh=${state.refreshToken}; Path=/api/user/auth; HttpOnly; SameSite=Strict; Max-Age=86400` });
-      }
-      const bearerReady = () => [state.browserBearer, state.usagePat].filter(Boolean).some(token => req.headers.authorization === `Bearer ${token}`) && !req.headers.cookie && !req.headers["new-api-user"];
+      const bearerReady = () => state.browserBearer && req.headers.authorization === `Bearer ${state.browserBearer}` && !req.headers.cookie && !req.headers["new-api-user"];
       if (url.pathname === "/api/user/self") {
         // rc.52 dashboard auth is Authorization Bearer only; no Cookie or opaque-token path.
         if (!bearerReady()) return send({ success: false, code: "AUTH_UNAUTHORIZED", message: "Unauthorized, invalid access token" }, 401);
@@ -92,15 +69,6 @@ export async function openOfflineFixture(bun) {
         }
         return send({ success: true, data: profile }, 200, { "set-cookie": "synthetic_refresh=not-for-plugin; Path=/; HttpOnly" });
       }
-      if (url.pathname === "/api/user/checkin") {
-        if (!state.browserBearer || req.headers.authorization !== `Bearer ${state.browserBearer}` || req.headers.cookie || req.headers["new-api-user"]) {
-          return send({ success: false, code: "AUTH_UNAUTHORIZED" }, 401);
-        }
-        if (req.method === "GET") return send({ success: true, data: { enabled: true, stats: { checked_in_today: false } } });
-        if (req.method === "POST") return send({ success: true, data: { quota_awarded: 250000, checkin_date: "2026-11-30" } });
-      }
-      // Old /api/user/sign_in is gone: the route does not exist and the plugin must not call it.
-      if (url.pathname === "/api/user/sign_in") return send({ success: false, message: "not supported" }, 404);
       if (url.pathname === "/api/log/self") {
         if (!bearerReady()) return send({ success: false, message: "未登录" }, 401);
         if (req.method !== "GET" || url.searchParams.get("type") !== "2") return send({ success: false, message: "Invalid fixture query" }, 400);
@@ -112,7 +80,7 @@ export async function openOfflineFixture(bun) {
         return send({ success: true, data: { items: [{ id: 1, type: 2, user_id: 123, quota: 1000000, created_at: Number(url.searchParams.get("end_timestamp")) }], total: 1 } });
       }
       if (url.pathname.startsWith("/api/token/")) {
-        if (!(state.revealModelKey && state.browserBearer && req.headers.authorization === `Bearer ${state.browserBearer}` && !req.headers.cookie && !req.headers["new-api-user"])) {
+        if (!(state.revealModelKey && bearerReady())) {
           return send({ success: false, message: "未登录" }, 401);
         }
         if (req.method === "GET" && url.pathname === "/api/token/" && url.search === "?p=1&page_size=100") {
@@ -127,11 +95,14 @@ export async function openOfflineFixture(bun) {
         if (state.listMode === "waf") {
           res.writeHead(401, { "content-type": "text/html" }); return res.end("<html>verification</html>");
         }
+        if (state.listMode === "denied") return send({ error: { message: "Invalid API Key" } }, 401);
         if (state.listMode === "failure") return send({ error: { message: "Synthetic unavailable" } }, 503);
         return send({ data: state.listMode === "empty" ? [] : state.rows });
       }
       if (url.pathname === "/v1/dashboard/billing/usage") return send({ total_usage: 1234 });
       if (url.pathname === "/v1/responses") {
+        const refusal = state.responseRefusals?.shift();
+        if (refusal) return send({ error: refusal.error }, 429, refusal.headers);
         const response = { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "safe-result" }] }], ...(state.responseUsage ? { usage: state.responseUsage } : {}) };
         if (JSON.parse(requests.at(-1).body || "{}").stream === false) return send(response);
         res.writeHead(200, { "content-type": "text/event-stream" });
@@ -193,6 +164,51 @@ export function runProgram(executable, argv, { cwd, env, input = "", timeoutMs =
     child.once("close", code => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
     child.stdin.end(input);
   });
+}
+
+export async function loopbackAddress() {
+  const server = createServer();
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const port = server.address().port;
+      server.close(error => error ? reject(error) : resolve(`127.0.0.1:${port}`));
+    });
+  });
+}
+
+export async function startGateway(binary, fixture, address, env, fence) {
+  const args = process.platform === "darwin" ? ["serve", `--web=${await loopbackAddress()}`] : ["serve"];
+  const child = spawn(binary, args, {
+    cwd: fixture.home, env: { ...env, MAGPIE_TEST_FENCE_FILE: fence }, stdio: "ignore", windowsHide: true,
+  });
+  const exited = new Promise(resolve => { child.once("error", resolve); child.once("exit", resolve); });
+  let ended = false;
+  void exited.then(() => { ended = true; });
+  const close = async () => {
+    if (!ended) {
+      child.kill();
+      await exited;
+    }
+  };
+  try {
+    const origin = `http://${address}`;
+    let marker;
+    const end = Date.now() + 30000;
+    while (!ended && Date.now() < end) {
+      try { marker = JSON.parse(await readFile(fence, "utf8")); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+      const ready = await fetch(`${origin}/v1/models`, { signal: AbortSignal.timeout(1000) }).catch(() => null);
+      if (ready?.ok && marker) {
+        assert.equal(marker.origin, fixture.origin, "The gateway's plugin host must load the loopback fence.");
+        await ready.body?.cancel();
+        return { origin, close };
+      }
+      await ready?.body?.cancel();
+      await delay(100);
+    }
+    throw new Error("The isolated Magpie gateway did not start with a verified plugin HTTP fence.");
+  } catch (error) { await close(); throw error; }
 }
 
 export function startHost(bun, script, fixture) {

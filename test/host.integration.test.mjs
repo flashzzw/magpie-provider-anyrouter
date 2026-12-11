@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { copyFile, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { beijingDay, readAccount, saveAccount } from "../lib/accounts.mjs";
+import { readAccount, saveAccount } from "../lib/accounts.mjs";
 import { DECLARED_MODEL_IDS } from "../lib/declared-models.mjs";
-import { apiKey, existingProgram, openOfflineFixture, responseBody, root, runProgram, startHost } from "./fixtures/offline-host.mjs";
+import { apiKey, existingProgram, loopbackAddress, openOfflineFixture, responseBody, root, runProgram, startGateway, startHost } from "./fixtures/offline-host.mjs";
 
 // Explicit opt-in: all credential records and caches belong to temporary HOME,
 // and every plugin HTTP request is intercepted before reaching the network.
@@ -13,6 +13,7 @@ import { apiKey, existingProgram, openOfflineFixture, responseBody, root, runPro
 const hostPath = process.env.MAGPIE_TEST_HOST;
 const binary = process.env.MAGPIE_TEST_BINARY;
 const bun = process.env.MAGPIE_TEST_BUN;
+const historyMiddleware = process.env.MAGPIE_TEST_HISTORY;
 const hostSkip = !hostPath || !bun ? "Set MAGPIE_TEST_HOST and MAGPIE_TEST_BUN for isolated loopback RPC verification." : false;
 
 async function withHost(work, config = {}, options = {}) {
@@ -29,14 +30,14 @@ async function withHost(work, config = {}, options = {}) {
   } finally { await host.close(); await fixture.close(); }
 }
 const storedAuth = async fixture => JSON.parse(await readFile(fixture.authPath, "utf8"));
-const providerRow = async host => (await host.rpc("providers")).result.find(row => row.id === "anyrouter");
+const providerRow = async (host, refresh = false) => (await host.rpc("providers", refresh ? { refresh: ["anyrouter"] } : {})).result.find(row => row.id === "anyrouter");
 const head = reply => reply.events.find(event => event.event === "head");
 async function modelFetch(host, model, npm, url, body) {
   return host.rpc("fetch", { provider: "anyrouter", account: "anyrouter", model, npm, url, method: "POST",
     body: Buffer.from(JSON.stringify(body)).toString("base64"), session: "synthetic-session", proxy: "direct" });
 }
 
-test("installed host RPC: PAT login, Bearer quota/check-in, key import guard and one fetch per request", {
+test("installed host RPC: PAT login, Bearer quota, local Key actions and one fetch per request", {
   skip: hostSkip, timeout: 60000,
 }, async t => withHost(async (host, fixture) => {
   const { rpc } = host;
@@ -106,22 +107,27 @@ test("installed host RPC: PAT login, Bearer quota/check-in, key import guard and
   assert.deepEqual(usageReads.map(req => req.path), ["/api/user/self", "/api/log/self"]);
   assert.equal(usageReads.every(req => req.headers.authorization === `Bearer ${pat}` && !req.headers.cookie && !req.headers["new-api-user"]), true);
 
-  const beforeCheckin = fixture.requests.length;
-  const checked = (await rpc("checkin", { provider: "anyrouter", account: accountName, proxy: "direct" })).result;
-  assert.equal(checked.outcome, "claimed");
-  assert.equal(checked.credit, 0.5);
-  const checkinTraffic = () => fixture.requests.slice(beforeCheckin).filter(req => req.path.startsWith("/api/user/"));
-  assert.deepEqual(checkinTraffic().map(req => `${req.method} ${req.path}`), ["GET /api/user/self", "GET /api/user/checkin", "POST /api/user/checkin"]);
-  assert.equal((await rpc("checkin", { provider: "anyrouter", account: accountName, proxy: "direct" })).result.outcome, "done");
-  assert.equal(checkinTraffic().length, 3);
-  assert.equal(fixture.requests.filter(req => req.path === "/api/user/sign_in").length, 0, "the legacy sign_in route must never be called");
-  assert.equal(readAccount((await storedAuth(fixture))[accountName]).lastCheckinDay, beijingDay());
+  assert.deepEqual(usage.actions, []);
+  const beforeRemovedHooks = fixture.requests.length;
+  await assert.rejects(rpc("checkin", { provider: "anyrouter", account: accountName }), /doesn't check in/);
+  await assert.rejects(rpc("calls", { provider: "anyrouter", account: accountName, since: 0 }), /doesn't list its calls/);
+  assert.equal(fixture.requests.length, beforeRemovedHooks);
 
-  const current = (await storedAuth(fixture))[accountName];
-  const next = saveAccount({ ...readAccount(current), key: apiKey, keyId: "7", loginGeneration: "synthetic-relogin" }, current);
-  await rpc("import", { provider: "anyrouter", key: "anyrouter", auth: next });
+  fixture.state.revealModelKey = true;
+  const beforeImport = fixture.requests.length;
+  const importing = await rpc("authorize", { provider: "anyrouter", account: accountName, method: 0, inputs: { accessToken: pat, importModelKey: "yes" }, proxy: "direct" });
+  assert.equal(importing.result.ok, true);
+  const imported = (await rpc("callback", { session: importing.result.session })).result;
+  assert.equal(imported.ok, true, imported.error);
+  assert.equal(imported.account, accountName);
+  assert.deepEqual(fixture.requests.slice(beforeImport).map(req => `${req.method} ${req.path}`), [
+    "GET /api/user/self", "GET /api/token/", "POST /api/token/91/key",
+  ]);
+  assert.equal(readAccount((await storedAuth(fixture))[accountName]).keyId, "91");
   await rpc("reload", { provider: "anyrouter", account: "anyrouter" });
-  const models = (await providerRow(host)).models;
+  assert.deepEqual((await providerRow(host)).models.map(model => model.id), DECLARED_MODEL_IDS);
+  assert.equal(fixture.requests.some(req => req.path === "/v1/models"), false);
+  const models = (await providerRow(host, true)).models;
   assert.deepEqual(models.map(model => model.id), ["fixture-responses", "fixture-messages"]);
   assert.equal(models[0].npm, "@ai-sdk/openai");
   assert.equal(models[1].npm, "@ai-sdk/anthropic");
@@ -145,7 +151,29 @@ test("installed host RPC: PAT login, Bearer quota/check-in, key import guard and
   assert.equal(afterWhole.length - before, 2);
   assert.equal(JSON.parse(afterWhole.at(-1).body).stream, false);
   assert.doesNotMatch(JSON.stringify(host.events.filter(event => event.event === "log")), /site-password|sk-synthetic-offline-model|session=s123/);
-  t.diagnostic("Isolated host RPC: PAT login, consume-log quota, modern check-in and key-import guard verified.");
+  const scoped = { provider: "anyrouter", account: accountName, proxy: "direct" };
+  const card = (await rpc("usage", scoped)).result;
+  assert.deepEqual(card.actions.map(action => action.id), ["pause-model-key"]);
+  const beforePause = fixture.requests.length;
+  assert.match((await rpc("action", { ...scoped, id: "pause-model-key" })).result.message, /暂停/);
+  assert.deepEqual((await providerRow(host, true)).models, []);
+  const paused = await modelFetch(host, "fixture-responses", "@ai-sdk/openai", "https://anyrouter.top/v1/responses", { input: "blocked" });
+  assert.equal(head(paused).status, 409);
+  assert.match(responseBody(paused.events), /anyrouter_model_key_paused/);
+  assert.equal(fixture.requests.length, beforePause);
+  const saved = readAccount((await storedAuth(fixture))[accountName]);
+  assert.equal(saved.modelKeyEnabled, false);
+  assert.equal(saved.key, apiKey);
+  assert.equal(saved.browserAccessToken, pat);
+  const pausedCard = (await rpc("usage", scoped)).result;
+  assert.equal(pausedCard.balance, "$24.691356");
+  assert.deepEqual(pausedCard.actions.map(action => action.id), ["resume-model-key"]);
+  const beforeResume = fixture.requests.length;
+  assert.match((await rpc("action", { ...scoped, id: "resume-model-key" })).result.message, /恢复/);
+  assert.deepEqual((await providerRow(host)).models.map(model => model.id), ["fixture-responses", "fixture-messages"]);
+  assert.equal(fixture.requests.length, beforeResume);
+  assert.equal(head(await modelFetch(host, "fixture-responses", "@ai-sdk/openai", "https://anyrouter.top/v1/responses", { input: "restored" })).status, 200);
+  t.diagnostic("Isolated host RPC: PAT login, consume-log quota, local Key actions and model gating verified.");
 }, { provider: { anyrouter: {} } }));
 
 test("installed host RPC: authoritative account models, config/runtime SDKs, fallback/empty lists and independent switches", {
@@ -165,7 +193,7 @@ test("installed host RPC: authoritative account models, config/runtime SDKs, fal
     { model_name: "not-accessible", quota_type: 0, model_ratio: 1, completion_ratio: 5, enable_groups: ["default"] },
   ];
   await rpc("import", { provider: "anyrouter", key: "anyrouter", auth: { type: "api", key: apiKey } });
-  const success = await providerRow(host), byId = Object.fromEntries(success.models.map(row => [row.id, row]));
+  const success = await providerRow(host, true), byId = Object.fromEntries(success.models.map(row => [row.id, row]));
   assert.deepEqual(Object.keys(byId), ["gpt-6.1-sol", "claude-opus-4-6", "claude-3-5-haiku-20241022", "gpt-future", "claude-future", "friendly", "gemini-4-carbon", "gemini-4-neon"]);
   for (const id of ["gemini-4-carbon", "gemini-4-neon"]) {
     assert.equal(byId[id].npm, "@ai-sdk/google");
@@ -181,8 +209,10 @@ test("installed host RPC: authoritative account models, config/runtime SDKs, fal
   const modelsBeforeReload = fixture.requests.filter(req => req.path === "/v1/models").length;
   await rpc("reload", { provider: "anyrouter", account: "anyrouter" });
   const recatalog = await providerRow(host);
-  assert.ok(fixture.requests.filter(req => req.path === "/v1/models").length > modelsBeforeReload, "model permissions must still be refreshed");
-  assert.equal(fixture.requests.filter(req => req.path === "/api/pricing").length, pricesBeforeReload, "host refresh must reuse anonymous pricing");
+  assert.equal(fixture.requests.filter(req => req.path === "/v1/models").length, modelsBeforeReload);
+  await providerRow(host, true);
+  assert.equal(fixture.requests.filter(req => req.path === "/v1/models").length, modelsBeforeReload + 1);
+  assert.equal(fixture.requests.filter(req => req.path === "/api/pricing").length, pricesBeforeReload);
   assert.deepEqual(recatalog.models.find(model => model.id === "gemini-4-neon").cost, { input: 2, output: 10 });
   for (const sent of fixture.requests.filter(req => req.path === "/api/pricing")) {
     assert.equal(sent.headers.cookie, undefined); assert.equal(sent.headers.authorization, undefined);
@@ -203,26 +233,30 @@ test("installed host RPC: authoritative account models, config/runtime SDKs, fal
   assert.equal(byId.manual, undefined);
   assert.equal(byId["registry-only"], undefined);
 
-  for (const mode of ["failure", "waf"]) {
+  for (const mode of ["failure", "waf", "denied"]) {
     fixture.state.listMode = mode;
-    await rpc("reload", { provider: "anyrouter", account: "anyrouter" });
-    const fallback = await providerRow(host);
+    const fallback = await providerRow(host, true);
     assert.equal(fallback.fellBack, true);
+    assert.notEqual(fallback.listError, "");
     assert.equal(fallback.models.find(row => row.id === "gpt-6.1-sol").npm, "@ai-sdk/openai");
     assert.equal(fallback.models.find(row => row.id === "claude-opus-4-6").npm, "@ai-sdk/anthropic");
-    assert.equal(fallback.models.some(row => row.id === "manual"), true);
+    assert.equal(fallback.models.some(row => row.id === "manual"), false);
     assert.equal(fallback.models.some(row => row.id === "registry-only"), false);
     assert.deepEqual(fallback.models.find(row => row.id === "friendly").cost, { input: 0, output: 3 });
-    assert.equal(fallback.models.find(row => row.id === "gemini-4-neon").cost, undefined);
+    assert.deepEqual(fallback.models.find(row => row.id === "gemini-4-neon").cost, { input: 2, output: 10 });
     assert.equal((await storedAuth(fixture)).anyrouter.key, apiKey);
   }
   fixture.state.listMode = "empty";
-  await rpc("reload", { provider: "anyrouter", account: "anyrouter" });
-  const empty = await providerRow(host);
+  const empty = await providerRow(host, true);
+  assert.deepEqual((await providerRow(host)).models, []);
   assert.deepEqual(empty.models, []);
   assert.equal(empty.fellBack, false);
+  fixture.state.listMode = "denied";
+  const emptyFallback = await providerRow(host, true);
+  assert.equal(emptyFallback.fellBack, true);
+  assert.deepEqual(emptyFallback.models, []);
   fixture.state.listMode = "success";
-  await rpc("reload", { provider: "anyrouter", account: "anyrouter" });
+  await providerRow(host, true);
 
   for (const codex of [false, true]) for (const claude of [false, true]) {
     await rpc("setProviderOptions", { options: { anyrouter: { "send-codex-headers": codex, "claude-code-compat": claude } } });
@@ -268,52 +302,29 @@ test("installed host RPC: authoritative account models, config/runtime SDKs, fal
     assert.equal(fixture.requests.length - before, 1, "diagnostics must never replay generation");
   }
   fixture.state.geminiFailure = undefined;
-  const beforeDisabledCalls = fixture.requests.length;
-  assert.deepEqual((await rpc("calls", { provider: "anyrouter", account: "anyrouter", since: 0 })).result.calls, []);
-  assert.equal(fixture.requests.length, beforeDisabledCalls);
-  const timestamp = Math.floor(Date.now() / 1000) - 1;
-  fixture.state.tokens = [{ id: 7, user_id: 123, key: apiKey }, { id: 8, user_id: 123, key: "synthetic-other-client" }];
-  fixture.state.logs = [7, 8].map((token_id, index) => ({ id: 9301 + index, type: 2, user_id: 123, token_id, created_at: timestamp,
-    model_name: "gpt-future", prompt_tokens: 100, completion_tokens: 20, other: '{"cache_tokens":0}' }));
-  const sameTimestamp = Math.floor(Date.now() / 1000);
-  await rpc("setProviderOptions", { options: { anyrouter: { "site-external-usage": true } } });
-  fixture.state.browserBearer = `nap_${"SyntheticLogFixture".padEnd(43, "x")}`;
-  const modernAuth = saveAccount({ mode: "access-token", site: "top", siteURL: "https://anyrouter.top", userId: "123", browserAccessToken: fixture.state.browserBearer });
-  await rpc("import", { provider: "anyrouter", key: "anyrouter", auth: modernAuth });
-  fixture.state.logs = [{ id: 1, type: 2, user_id: 123, token_id: 7, created_at: sameTimestamp, model_name: "gpt-future",
-    prompt_tokens: 100, completion_tokens: 20, request_id: "synthetic-stable-log-request",
-    other: '{"cache_tokens":30,"cache_creation_tokens":40,"cache_write_tokens":40}' }];
-  const modernCalls = (await rpc("calls", { provider: "anyrouter", account: "anyrouter", since: sameTimestamp * 1000 })).result.calls;
-  assert.equal(modernCalls.length, 1);
-  assert.match(modernCalls[0].rid, /^anyrouter:123:req:[a-f0-9]{64}$/);
-  assert.deepEqual([modernCalls[0].in, modernCalls[0].cache_read, modernCalls[0].cache_write], [30, 30, 40]);
-  assert.doesNotMatch(JSON.stringify(modernCalls), /synthetic-stable-log-request/);
-  const oldTimestamp = sameTimestamp - 2 * 86400 - 600;
-  fixture.state.logs.push({ ...fixture.state.logs[0], created_at: oldTimestamp, request_id: "synthetic-old-log-request" });
-  const beforeCatchup = fixture.requests.length;
-  const caughtUp = (await rpc("calls", { provider: "anyrouter", account: "anyrouter", since: oldTimestamp * 1000, proxy: "direct" })).result.calls;
-  assert.deepEqual(caughtUp.map(c => c.t), [sameTimestamp * 1000, oldTimestamp * 1000]);
-  assert.equal(caughtUp[0].rid, modernCalls[0].rid);
-  assert.notEqual(caughtUp[1].rid, caughtUp[0].rid);
-  assert.deepEqual(fixture.requests.slice(beforeCatchup).map(r => r.path), ["/api/user/self", "/api/log/self", "/api/log/self", "/api/log/self"]);
-  t.diagnostic("Real host normalization: native Gemini, model authority, pricing cache, compatibility switches and modern request-ID catch-up verified.");
+  t.diagnostic("Real host normalization: native Gemini, manual refresh, cached pricing, empty lists and compatibility switches verified.");
 }, { provider: { anyrouter: { npm: "@ai-sdk/anthropic", api: "https://anyrouter.top/v1", pricingGroup: "default", models: {
   friendly: { id: "gpt-override", cost: { input: 0, output: 3 }, provider: { npm: "@ai-sdk/openai-compatible", api: "https://anyrouter.top/v1" }, reasoning: false, attachment: false, tool_call: false, modalities: { input: ["text"], output: ["text"] } },
   disabled: { disabled: true }, manual: { provider: { npm: "@ai-sdk/openai" } },
 } } } }));
 
-test("isolated real Magpie CLI: verified Bun fence, plugin add/list, PAT account and offline quota", {
+test("isolated real Magpie CLI and gateway: plugin add/list, PAT quota and Responses routing", {
   skip: !binary || !bun ? "Set MAGPIE_TEST_BINARY and MAGPIE_TEST_BUN for a test-local offline CLI session." : false, timeout: 180000,
 }, async t => {
   const executable = await existingProgram(binary), runtime = await existingProgram(bun);
   const fixture = await openOfflineFixture(runtime);
+  const address = await loopbackAddress();
+  const env = { ...fixture.env, MAGPIE_ADDR: address, HTTPS_PROXY: fixture.origin, HTTP_PROXY: fixture.origin, NO_PROXY: "127.0.0.1" };
+  let gateway;
   let sequence = 0;
-  const cli = async (argv, input = "") => {
+  const cli = async (argv, { needsHost = true } = {}) => {
     const fence = path.join(fixture.home, `offline-fence-${++sequence}.json`);
-    const result = await runProgram(executable, argv, { cwd: fixture.home, env: { ...fixture.env, MAGPIE_TEST_FENCE_FILE: fence }, input });
-    assert.equal(result.code, 0, "The isolated Magpie command must exit successfully.");
-    const marker = JSON.parse(await readFile(fence, "utf8"));
-    assert.equal(marker.origin, fixture.origin, "The actual CLI-spawned host must load the offline fence.");
+    const result = await runProgram(executable, argv, { cwd: fixture.home, env: { ...env, MAGPIE_TEST_FENCE_FILE: fence } });
+    assert.equal(result.code, 0, `The isolated Magpie ${argv.slice(0, 2).join(" ")} command must exit successfully.`);
+    if (needsHost) {
+      const marker = JSON.parse(await readFile(fence, "utf8"));
+      assert.equal(marker.origin, fixture.origin, "The actual CLI-spawned host must load the offline fence.");
+    }
     return result;
   };
   try {
@@ -322,7 +333,24 @@ test("isolated real Magpie CLI: verified Bun fence, plugin add/list, PAT account
     assert.equal(JSON.parse(probe.stdout).origin, fixture.origin, "Verify the Bun preload before invoking any credential-bearing CLI operation.");
     const added = await cli(["plugin", "add", root.replace(/[\\/]+$/, "")]);
     assert.match(added.stdout, /added /);
-    const listed = JSON.parse((await cli(["plugin", "list", "--json"])).stdout);
+    const pluginFile = path.join(fixture.configDir, "plugins.json");
+    const config = JSON.parse(await readFile(pluginFile, "utf8"));
+    let middleware;
+    if (historyMiddleware) {
+      middleware = path.join(fixture.home, "codex-history.middleware.js");
+      await copyFile(await existingProgram(historyMiddleware), middleware);
+      config.plugins.push({ spec: middleware, autoUpdate: "off", options: {
+        providers: { "magpie:anyrouter": { historyFilter: true, preserveEncryptedInclude: true } },
+      } });
+      await writeFile(pluginFile, JSON.stringify(config));
+    }
+    const pat = `nap_${"SyntheticCliPAT".padEnd(43, "x")}`;
+    fixture.state.browserBearer = pat;
+    const fakeKey = "sk-synthetic-distinct-cli-fixture";
+    await writeFile(fixture.authPath, JSON.stringify({ anyrouter: saveAccount({ mode: "access-token", site: "top", siteURL: "https://anyrouter.top", apiBase: "https://anyrouter.top/v1",
+      userId: "123", username: "alice", email: "alice@example.test", key: fakeKey, browserAccessToken: pat, loginGeneration: "synthetic-cli-pat" }) }));
+    gateway = await startGateway(executable, fixture, address, env, path.join(fixture.home, `offline-fence-${++sequence}.json`));
+    const listed = JSON.parse((await cli(["plugin", "list", "--json"], { needsHost: false })).stdout);
     assert.equal(listed.loaded.length, 1);
     assert.equal(listed.loaded[0].error, undefined);
     const provider = listed.providers.find(row => row.id === "anyrouter");
@@ -330,11 +358,6 @@ test("isolated real Magpie CLI: verified Bun fence, plugin add/list, PAT account
     assert.deepEqual(provider.models.map(row => row.id), DECLARED_MODEL_IDS);
     assert.equal(provider.models.find(row => row.id === "gpt-6.1-sol").npm, "@ai-sdk/openai");
     assert.equal(provider.models.find(row => row.id === "gpt-6.1-sol").image, true);
-    const pat = `nap_${"SyntheticCliPAT".padEnd(43, "x")}`;
-    fixture.state.browserBearer = pat;
-    const fakeKey = "sk-sandbox-host-integration-key";
-    await writeFile(fixture.authPath, JSON.stringify({ anyrouter: saveAccount({ mode: "access-token", site: "top", siteURL: "https://anyrouter.top", apiBase: "https://anyrouter.top/v1",
-      userId: "123", username: "alice", email: "alice@example.test", key: fakeKey, browserAccessToken: pat, loginGeneration: "synthetic-cli-pat" }) }));
     const quota = await cli(["quota", "anyrouter", "--json"]);
     const row = JSON.parse(quota.stdout).find(item => item.provider === "anyrouter");
     assert.equal(row.balance, "$24.691356");
@@ -355,8 +378,71 @@ test("isolated real Magpie CLI: verified Bun fence, plugin add/list, PAT account
     const bearerQuota = JSON.parse((await cli(["quota", "anyrouter", "--json"])).stdout).find(item => item.provider === "anyrouter");
     assert.equal(bearerQuota.balance, "$24.691356");
     assert.equal(bearerQuota.windows.find(window => window.name === "余额").balance, 24.691356);
+    await cli(["group", "add", "AnyRouter fixture", "id=anyrouter-fixture", "models=anyrouter/gpt-6.1-sol", "routing=order", "stays=off"], { needsHost: false });
+    const routes = ["anyrouter/gpt-6.1-sol", "group/anyrouter-fixture"];
+    const concurrencyMessages = [
+      "Anyrouter: Too many concurrent sessions, please retry later",
+      "Anyrouter: Channel concurrent session limit reached, please retry later",
+    ];
+    const cases = routes.flatMap(model => concurrencyMessages.map(message => ({ model, message })));
+    for (const { model, message } of cases) {
+      fixture.state.responseRefusals = [{
+        error: { message, type: "new_api_error" },
+        headers: model === routes[0] ? { "retry-after": "3", "retry-after-ms": "1" } : { "x-ms-retry-after-ms": "2901" },
+      }];
+      const before = fixture.requests.length;
+      const result = await fetch(`${gateway.origin}/v1/responses`, {
+        method: "POST", headers: { "content-type": "application/json", authorization: "Bearer synthetic-gateway-key" },
+        body: JSON.stringify({ model, input: "synthetic concurrency recovery", stream: true }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const scenario = `${model}: ${message}`;
+      assert.equal(result.status, 200, scenario);
+      assert.match(await result.text(), /safe-result/, scenario);
+      const upstream = fixture.requests.slice(before).filter(req => req.path === "/v1/responses");
+      assert.equal(upstream.length, 2, scenario);
+      assert.ok(upstream[1].receivedAt - upstream[0].receivedAt >= 2900, `${scenario} must honor the upstream wait`);
+      const [first, second] = upstream.map(req => JSON.parse(req.body));
+      assert.equal(second.model, first.model, model);
+      assert.deepEqual(second.input, first.input, model);
+      assert.equal(second.prompt_cache_key, first.prompt_cache_key, model);
+      assert.equal(upstream.every(req => req.headers.authorization === `Bearer ${apiKey}`), true);
+    }
+    if (middleware) {
+      assert.deepEqual(listed.middleware[middleware]?.hooks, ["onRequest", "onProvider"]);
+      const user = { role: "user", content: [{ type: "input_text", text: "synthetic readable history" }] };
+      const reasoning = { type: "reasoning", id: "rs_synthetic", encrypted_content: "synthetic-old-ciphertext", summary: [] };
+      for (const model of routes) {
+        const before = fixture.requests.length;
+        const result = await fetch(`${gateway.origin}/v1/responses`, {
+          method: "POST", headers: { "content-type": "application/json", authorization: "Bearer synthetic-gateway-key" },
+          body: JSON.stringify({ model, input: [reasoning, user], stream: false, include: ["reasoning.encrypted_content"] }),
+          signal: AbortSignal.timeout(15000),
+        });
+        assert.equal(result.status, 200, model);
+        assert.match(await result.text(), /safe-result/);
+        const upstream = fixture.requests.slice(before).filter(req => req.path === "/v1/responses");
+        assert.equal(upstream.length, 1, model);
+        const sent = JSON.parse(upstream[0].body);
+        assert.deepEqual(sent.input, [user], model);
+        assert.deepEqual(sent.include, ["reasoning.encrypted_content"], model);
+        assert.equal(upstream[0].headers.authorization, `Bearer ${apiKey}`);
+      }
+      t.diagnostic("Native Magpie gateway verified installed Codex History Filter on direct and grouped Responses routes.");
+    } else t.diagnostic("Set MAGPIE_TEST_HISTORY to an installed Codex History Filter entry to exercise the two gateway history routes.");
+    fixture.state.responseRefusals = [{ error: { message: "Billing quota exhausted", code: "insufficient_quota" } }];
+    const beforeQuotaFailure = fixture.requests.length;
+    const denied = await fetch(`${gateway.origin}/v1/responses`, {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer synthetic-gateway-key" },
+      body: JSON.stringify({ model: routes[1], input: "synthetic quota failure", stream: true }),
+      signal: AbortSignal.timeout(15000),
+    });
+    assert.equal(denied.status, 429);
+    await denied.text();
+    assert.equal(fixture.requests.slice(beforeQuotaFailure).filter(req => req.path === "/v1/responses").length, 1);
+    t.diagnostic("Native gateway retried channel concurrency refusals after Retry-After for direct and grouped Responses routes; exhausted quota made one attempt.");
     assert.equal(fixture.requests.every(req => req.headers["x-test-upstream-origin"] === "https://anyrouter.top"), true);
-    assert.equal(fixture.requests.filter(req => req.path === "/api/user/sign_in").length, 0, "The CLI test must not even simulate an unsolicited sign-in.");
-    t.diagnostic(`Actual CLI verified with ${sequence} fenced host launches; all plugin HTTP traffic was handled by the loopback fixture.`);
-  } finally { await fixture.close(); }
+    assert.equal(fixture.requests.some(req => /\/api\/user\/(?:checkin|sign_in)$/.test(req.path)), false);
+    t.diagnostic("Actual CLI and gateway used test-owned storage and loopback AnyRouter traffic.");
+  } finally { await gateway?.close(); await fixture.close(); }
 });

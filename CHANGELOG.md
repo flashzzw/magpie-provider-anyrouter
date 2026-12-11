@@ -2,6 +2,13 @@
 
 本文件记录 `opencode-anyrouter-auth` 的版本变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+- 带模型 Key 的 PAT 账号可在 Magpie 额度卡片暂停或恢复模型访问。额度读取照常，恢复时复用原 Key。
+- 仅在显式刷新时向上游查询模型目录。进程内保留各账号上次成功的结果，含空列表。
+- 移除签到、站外逐条用量同步及供应商内的 Codex 历史清理。历史清理交给 Codex History Filter，保留供应商协议适配和本地词表。
+- 两种并发会话 429 拒绝会标为短时限流并附上 `Retry-After`，由 Magpie 在等待预算内重试。
+
 ## [0.3.1] — 2026-12-05（站点兼容与错误识别）
 
 - 有界响应诊断支持单元素数组中的明确错误封套，覆盖 JSON、SSE 及错误标注为 SSE 的完整 JSON；保留业务错误、正常/多元素/嵌套数组和部分输出原始字节，沿用既有读取上限、取消和等待头。不增加实际模型校验、面板或自动重试。

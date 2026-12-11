@@ -88,33 +88,28 @@ for (const [name, cookie, expected] of [
   } finally { op.close(); }
 });
 
-test("PAT check-in may use operation-local CDN cookies without storing them or sending them to inference", async () => {
-  let auth = saveAccount(account, {}, start);
-  const writes = [], requests = [];
-  const hooks = await createProvider({ client: { auth: { set: async ({ body }) => { writes.push(body); auth = body; } } } }, {}, {
-    now: () => start,
-    fetchImpl: async (url, init) => {
-      const path = new URL(url).pathname;
-      requests.push({ path, method: init.method });
-      if (path === "/v1/responses") {
-        assert.equal(init.headers.get("authorization"), `Bearer ${account.key}`);
-        assert.equal(init.headers.get("cookie"), null);
-        return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "synthetic OK" }] }] });
-      }
-      checkedHeaders(url, init);
-      if (path === "/api/user/self") return profile({ "set-cookie": "cdn_sec_tc=synthetic-checkin-edge; Path=/; Secure" });
-      assert.equal(path, "/api/user/checkin");
-      assert.equal(init.headers.get("cookie"), "cdn_sec_tc=synthetic-checkin-edge");
-      return init.method === "GET"
-        ? Response.json({ success: true, data: { enabled: true, stats: { checked_in_today: false } } })
-        : Response.json({ success: true, data: { quota_awarded: 250000, checkin_date: "2026-12-04" } });
-    },
-  });
+test("PAT usage keeps CDN cookies in its own operation and outside inference", async () => {
+  const auth = saveAccount(account, {}, start);
+  const requests = [];
+  const hooks = await createProvider({}, {}, { now: () => start, fetchImpl: async (url, init) => {
+    const path = new URL(url).pathname;
+    requests.push(path);
+    if (path === "/v1/responses") {
+      assert.equal(init.headers.get("authorization"), `Bearer ${account.key}`);
+      assert.equal(init.headers.get("cookie"), null);
+      return Response.json({ output: [] });
+    }
+    checkedHeaders(url, init);
+    if (path === "/api/user/self") return profile({ "set-cookie": "cdn_sec_tc=synthetic-usage-edge; Path=/; Secure" });
+    assert.equal(path, "/api/log/self");
+    assert.equal(init.headers.get("cookie"), "cdn_sec_tc=synthetic-usage-edge");
+    return Response.json({ success: true, data: { items: [], total: 0, page: 1, page_size: 100 } });
+  } });
   const getAuth = async () => auth;
-  assert.equal((await hooks.auth.checkin(getAuth)).outcome, "claimed");
-  assert.equal(writes.length, 1);
-  assert.doesNotMatch(JSON.stringify(writes), /synthetic-checkin-edge|cdn_sec_tc/);
+  const usage = await hooks.auth.usage(getAuth);
+  assert.ok(usage.balance);
+  assert.doesNotMatch(JSON.stringify(auth), /synthetic-usage-edge|cdn_sec_tc/);
   const model = await hooks.auth.loader(getAuth);
   assert.equal((await model.fetch(`${origin}/v1/responses`, { method: "POST", body: '{"model":"gpt-future","input":"synthetic"}' })).status, 200);
-  assert.equal(requests.filter(request => request.path === "/api/user/checkin" && request.method === "POST").length, 1);
+  assert.deepEqual(requests, ["/api/user/self", "/api/log/self", "/v1/responses"]);
 });

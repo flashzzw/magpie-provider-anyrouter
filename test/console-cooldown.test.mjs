@@ -81,8 +81,7 @@ test("usage cooldown preserves model inference and never causes password re-logi
   } });
   const getAuth = async () => auth;
   assert.match((await hooks.auth.usage(getAuth)).error, /限流/);
-  const checked = await hooks.auth.checkin(getAuth);
-  assert.equal(checked.outcome, "failed"); assert.match(checked.message, /限流/);
+  assert.equal(hooks.auth.checkin, undefined);
   const loaded = await hooks.auth.loader(getAuth);
   assert.equal((await loaded.fetch(`${origin}/v1/responses`, { method: "POST", body: JSON.stringify({ model: "synthetic-model", input: "synthetic" }) })).status, 200);
   assert.deepEqual(paths, ["/api/user/self", "/v1/responses"]);

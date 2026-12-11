@@ -47,7 +47,7 @@ test("PAT site accounts may omit a model key; the placeholder is never a real ke
   const restored = readAccount(auth);
   assert.equal(restored.key, "");
   assert.equal(restored.hasModelKey, false);
-  assert.deepEqual(accountCapabilities(restored), { inference: false, usage: true, checkin: true });
+  assert.deepEqual(accountCapabilities(restored), { inference: false, usage: true });
   const withKey = saveAccount(account({ key: "real-key" }));
   assert.equal(withKey.access, "real-key");
   assert.equal(readAccount(withKey).hasModelKey, true);
@@ -58,14 +58,14 @@ test("API-key-only credentials require a real key and cannot acquire site capabi
   assert.throws(() => saveAccount({ mode: "api-key", key: "" }), /推理 key/);
   const auth = saveAccount({ mode: "api-key", key: "model-keymodel-key", password: "p", session: "s" });
   assert.doesNotMatch(JSON.stringify(auth), /one-time-password|site-secret|session=s/);
-  assert.deepEqual(accountCapabilities(readAccount(auth)), { inference: true, usage: false, checkin: false });
+  assert.deepEqual(accountCapabilities(readAccount(auth)), { inference: true, usage: false });
 });
 
 test("legacy flat/metadata records are rejected as unsupported", () => {
   const pure = readAccount({ type: "api", key: "key" });
   assert.equal(pure.siteURL, "https://anyrouter.top");
   assert.equal(pure.apiBase, "");
-  assert.deepEqual(accountCapabilities(pure), { inference: true, usage: false, checkin: false });
+  assert.deepEqual(accountCapabilities(pure), { inference: true, usage: false });
   for (const metadata of [
     { site: "top" },
     { username: "alice", password: "legacy-password", userId: 123, endpoint: "https://anyrouter.top/v1", siteURL: "https://anyrouter.top", site: "top" },
@@ -121,7 +121,8 @@ test("business saves preserve host-only fields and drop retired OAuth fields", (
   original.metadata = { unrelated: "host-setting" };
   original.accountId = "kept-account-name";
   const before = JSON.stringify(original);
-  const patched = patchAccountAuth(original, { lastCheckinDay: "2026-12-02" });
+  const patched = patchAccountAuth(original, { modelKeyEnabled: false });
+  assert.equal(readAccount(patched).modelKeyEnabled, false);
   assert.equal(Object.hasOwn(JSON.parse(patched.refresh), "siteHeaders"), false);
   assert.deepEqual(JSON.parse(patched.refresh).futureSetting, { enabled: true });
   assert.deepEqual(patched.metadata, original.metadata);

@@ -32,7 +32,7 @@ test("Gemini configuration, preview and failure fallback use host-shaped native 
   assert.deepEqual(declaredConfigModels()["gemini-2.5-pro"].provider, { npm: "@ai-sdk/google", api: googleBase });
   const catalog = createCatalog({ site: {}, fetchImpl: async () => { throw new Error("offline"); } });
   for (const auth of [null, account]) {
-    const models = await catalog({}, auth);
+    const models = await catalog({}, auth, { refresh: true });
     assert.equal(models["gemini-2.5-pro"].api.npm, "@ai-sdk/google");
     assert.equal(models["gemini-2.5-pro"].api.url, googleBase);
   }
@@ -48,7 +48,7 @@ test("explicit Gemini SDK overrides remain authoritative and model discovery sti
   const catalog = createCatalog({ site: { request: async () => ({ data: [] }) }, loadRegistry: async () => ({}),
     fetchImpl: async (url, init) => { calls.push({ url, init }); return Response.json({ data: [{ id: "gemini-4-neon" }] }); },
   });
-  const models = await catalog({}, { ...account, apiBase: googleBase });
+  const models = await catalog({}, { ...account, apiBase: googleBase }, { refresh: true });
   assert.equal(calls[0].url, `${origin}/v1/models`);
   assert.equal(calls[0].init.headers.get("authorization"), `Bearer ${account.key}`);
   assert.equal(models["gemini-4-neon"].api.url, googleBase);

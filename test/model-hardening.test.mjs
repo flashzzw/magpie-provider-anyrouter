@@ -79,7 +79,7 @@ test("successful account catalogs include discovered aliases only, not manual or
     site: { request: async () => ({ data: [{ model_name: "public-only" }] }) },
     loadRegistry: async () => ({ openai: { models: { "registry-only": {} } } }),
   });
-  const models = await load({ models: { "host-only": hostFilled("host-only") } }, account);
+  const models = await load({ models: { "host-only": hostFilled("host-only") } }, account, { refresh: true });
   assert.deepEqual(Object.keys(models), ["friendly"]);
   assert.equal(models.friendly.api.id, "gpt-future");
   assert.equal(models[Symbol.for("magpie.fellBack")], undefined);
@@ -89,7 +89,7 @@ test("a successful empty catalog stays empty even with manual models, and skips 
   const load = catalog([], { explicit: () => ({ models: { manual: {} } }),
     site: { request: async () => assert.fail("an empty account list needs no public pricing") },
     loadRegistry: async () => assert.fail("an empty account list needs no registry") });
-  assert.deepEqual(await load({}, account), {});
+  assert.deepEqual(Object.keys(await load({}, account, { refresh: true })), []);
 });
 
 test("before-login preview remains separate from a balance-only account", async () => {
@@ -102,7 +102,7 @@ test("before-login preview remains separate from a balance-only account", async 
 
 test("temporary discovery failure returns translated plugin declarations, not arbitrary host defaults", async () => {
   const load = catalog([], { fetchImpl: async () => { throw new Error("offline"); }, explicit: () => ({ models: { manual: { provider: { npm: "@ai-sdk/openai-compatible" } } } }) });
-  const models = await load({ models: { "gpt-6.1-sol": hostFilled("gpt-6.1-sol"), "host-only": hostFilled("host-only") } }, account);
+  const models = await load({ models: { "gpt-6.1-sol": hostFilled("gpt-6.1-sol"), "host-only": hostFilled("host-only") } }, account, { refresh: true });
   assert.equal(models["gpt-6.1-sol"].api.npm, "@ai-sdk/openai");
   assert.equal(models["claude-opus-4-6"].api.npm, "@ai-sdk/anthropic");
   assert.equal(models.manual.api.npm, "@ai-sdk/openai-compatible");
@@ -112,16 +112,16 @@ test("temporary discovery failure returns translated plugin declarations, not ar
 
 test("HTML WAF 401 and client rejection do not mark a model key expired", async () => {
   const waf = catalog([], { fetchImpl: async () => new Response("<html>verify</html>", { status: 401, headers: { "content-type": "text/html" } }) });
-  assert.equal((await waf({}, account))[Symbol.for("magpie.fellBack")], true);
+  assert.equal((await waf({}, account, { refresh: true }))[Symbol.for("magpie.fellBack")], true);
   const client = catalog([], { fetchImpl: async () => Response.json({ error: { message: "unauthorized client detected" } }, { status: 401 }) });
-  await assert.rejects(client({}, account), { signIn: "kept" });
+  await assert.rejects(client({}, account, { refresh: true }), { signIn: "kept" });
 });
 
 test("an explicit foreign model origin is rejected before credential-bearing model discovery", async () => {
   let requests = 0;
   const load = catalog([], { explicit: () => ({ api: "https://untrusted.example/v1" }),
     fetchImpl: async () => { requests++; return Response.json({ data: [] }); } });
-  await assert.rejects(load({}, { ...account, apiBase: "" }), /受信任/);
+  await assert.rejects(load({}, { ...account, apiBase: "" }, { refresh: true }), /受信任/);
   assert.equal(requests, 0);
 });
 
@@ -130,7 +130,7 @@ test("config hooks do not reinterpret their own defaults as explicit user overri
     loadRegistry: async () => ({}) });
   const cfg = {};
   await hooks.config(cfg); await hooks.config(cfg);
-  const models = await hooks.provider.models({ models: { "gpt-future": hostFilled("gpt-future") } }, { auth: { type: "api", key: "sk-synthetic" } });
+  const models = await hooks.provider.models({ models: { "gpt-future": hostFilled("gpt-future") } }, { auth: { type: "api", key: "sk-synthetic" }, refresh: true });
   assert.equal(models["gpt-future"].api.npm, "@ai-sdk/openai");
 });
 
@@ -143,7 +143,7 @@ test("model listing cancellation aborts an in-flight registry fetch and returns 
   } });
   const load = catalog([{ id: "gpt-future" }], { loadRegistry: registry });
   const controller = new AbortController();
-  const pending = load({}, account, { signal: controller.signal });
+  const pending = load({}, account, { refresh: true, signal: controller.signal });
   await entered.promise;
   const rejected = assert.rejects(pending, { name: "AbortError" });
   controller.abort();

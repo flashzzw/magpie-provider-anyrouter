@@ -115,7 +115,7 @@ test("discovery uses the account model key and never adds registry-only models",
     },
     loadRegistry: async () => ({ openai: { models: { "registry-only": { reasoning: true } } } })
   });
-  const out = await catalog(provider(), account());
+  const out = await catalog(provider(), account(), { refresh: true });
   assert.deepEqual(Object.keys(out).sort(), ["claude-opus-4-6", "gpt-5-codex"]);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "https://anyrouter.top/v1/models");
@@ -131,8 +131,41 @@ test("discovery failure falls back to the provider-declared models with a visibl
     fetchImpl: async () => { throw new Error("offline"); },
     loadRegistry: async () => { throw new Error("offline registry"); }
   });
-  const out = await catalog(provider(), account());
+  const out = await catalog(provider(), account(), { refresh: true });
   assert.equal(Object.keys(out).length, 18);
   assert.equal(out[Symbol.for("magpie.fellBack")], true);
   assert.equal(out["claude-opus-4-6"].api.npm, "@ai-sdk/anthropic");
+});
+
+test("only explicit refresh discovers models and metadata, and caches even an empty list per login and Key", async () => {
+  const requests = [];
+  let rows = [{ id: "account-only" }];
+  const catalog = createCatalog({
+    site: { request: async () => { requests.push("pricing"); return { raw: '{"success":true,"data":[]}' }; } },
+    loadRegistry: async () => { requests.push("registry"); return {}; },
+    fetchImpl: async () => {
+      requests.push("models");
+      return rows === null ? Response.json({}, { status: 502 }) : Response.json({ data: rows });
+    },
+  });
+  const saved = account({ mode: "access-token", loginGeneration: "old-login" });
+  assert.deepEqual(Object.keys(await catalog(provider(), saved)), DECLARED_MODEL_IDS);
+  assert.deepEqual(Object.keys(await catalog(provider(), saved, { refresh: false })), DECLARED_MODEL_IDS);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(Object.keys(await catalog(provider(), saved, { refresh: true })), ["account-only"]);
+  assert.deepEqual(requests, ["models", "registry", "pricing"]);
+  assert.deepEqual(Object.keys(await catalog(provider(), saved)), ["account-only"]);
+  for (const other of [{ key: "another-key" }, { loginGeneration: "other-login" }, { userId: "124" }]) {
+    assert.deepEqual(Object.keys(await catalog(provider(), { ...saved, ...other })), DECLARED_MODEL_IDS);
+  }
+  assert.deepEqual(await catalog(provider(), { ...saved, modelKeyEnabled: false }, { refresh: true }), {});
+  assert.equal(requests.length, 3);
+  rows = null;
+  const failed = await catalog(provider(), saved, { refresh: true });
+  assert.deepEqual(Object.keys(failed), ["account-only"]);
+  assert.equal(failed[Symbol.for("magpie.fellBack")], true);
+  rows = [];
+  assert.deepEqual(await catalog(provider(), saved, { refresh: true }), {});
+  assert.deepEqual(await catalog(provider(), saved), {});
+  assert.deepEqual(requests.slice(3), ["models", "models"]);
 });

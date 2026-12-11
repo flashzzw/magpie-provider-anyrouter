@@ -168,7 +168,7 @@ test("discovery failure still resolves explicit effort overrides without grantin
     compatibility: () => false, fetchImpl: async () => { throw new Error("offline"); },
     loadRegistry: () => { assert.fail("failed discovery does not need registry availability"); } });
   const result = await catalog({ models: { manual: { capabilities: { reasoning: false } } } },
-    { hasModelKey: true, key: "fixture", siteURL: "https://anyrouter.top" });
+    { hasModelKey: true, key: "fixture", siteURL: "https://anyrouter.top" }, { refresh: true });
   assert.ok(Object.hasOwn(result, "manual"));
   assert.equal(Object.hasOwn(result, "gpt-unavailable"), false, "registry-only access must not be granted by a fallback");
   assert.equal(result["gpt-5-codex"].api.npm, "@ai-sdk/openai", "plugin declarations, not arbitrary host cache, define fallback routing");

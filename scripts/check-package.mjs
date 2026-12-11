@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 // Run only against this trusted source or its own generated package. Importing
 // arbitrary third-party code is not a sandbox. No installer or network is used.
 const sourceRoot = fileURLToPath(new URL("../", import.meta.url));
+const exec = promisify(execFile);
 const args = process.argv.slice(2);
 let targetRoot = sourceRoot, reportPath, smoke = false, skipImport = false;
 for (let i = 0; i < args.length; i++) {
@@ -50,21 +52,26 @@ async function inspect(root) {
   assert.ok(pkg.files?.includes("lib/*.mjs"), "Runtime whitelist must exclude private JSON files.");
   assert.equal(pkg.files?.includes("lib/"), false);
   for (const name of documents) await regular(root, name);
-  const seen = new Set(), queue = ["index.mjs"];
+  const seen = new Set(), queue = ["index.mjs"], modules = [];
   while (queue.length) {
     const name = posix(path.normalize(queue.shift()));
     if (seen.has(name)) continue;
     seen.add(name);
     const file = await regular(root, name), text = await readFile(file, "utf8");
-    const result = spawnSync(process.execPath, ["--check", file], { stdio: "inherit" });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, `Syntax check failed: ${name}`);
+    modules.push(file);
     for (const match of text.matchAll(/(?:from\s+|import\s*\(?\s*)["'](\.\.?\/[^"']+)["']/g)) {
       const relative = posix(path.join(path.dirname(name), match[1]));
       inside(root, relative);
       assert.ok(relative.endsWith(".mjs"), "Every relative runtime import must be a shipped module.");
       queue.push(relative);
     }
+  }
+  // Each file still gets Node's syntax check. Bounded batches keep Windows
+  // process startup from dominating the package tests on Bun.
+  for (let start = 0; start < modules.length; start += 4) {
+    const checks = await Promise.allSettled(modules.slice(start, start + 4).map(file => exec(process.execPath, ["--check", file])));
+    const failed = checks.find(check => check.status === "rejected");
+    if (failed) throw new Error(`Syntax check failed: ${failed.reason.stderr || failed.reason.message}`, { cause: failed.reason });
   }
   const allowed = new Set([...documents, ...seen]);
   if (reportPath) {

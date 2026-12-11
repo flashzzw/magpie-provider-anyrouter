@@ -58,7 +58,7 @@ test("explicit user prices survive aliases, unknown groups and failed discovery 
   assert.deepEqual(build({ models: { [row.id]: { cost: { input: 0 } } } }).cost, { input: 0 });
   assert.equal(build({ models: { [row.id]: { cost: { input: "0", output: null } } } }).cost, undefined);
   const catalog = createCatalog({ site: {}, explicit: () => settings, fetchImpl: async () => { throw new Error("synthetic offline"); } });
-  assert.deepEqual((await catalog({}, account))[row.id].cost, { input: 0, output: 3, cache: { read: 0, write: 4 } });
+  assert.deepEqual((await catalog({}, account, { refresh: true }))[row.id].cost, { input: 0, output: 3, cache: { read: 0, write: 4 } });
   const aliases = buildCatalog([row], {}, account, { models: { alias: { id: row.id, cost: { input: 7 } } } });
   assert.deepEqual(aliases.alias.cost, { input: 7 });
 });
@@ -75,7 +75,7 @@ test("anonymous pricing envelope retains group ratios but never grants account m
       return { data: envelope.data, raw: JSON.stringify(envelope) };
     } },
   });
-  const result = await catalog({}, account);
+  const result = await catalog({}, account, { refresh: true });
   assert.deepEqual(Object.keys(result), [row.id]);
   assert.deepEqual(result[row.id].cost, { input: 2, output: 10 });
   assert.equal(pricingReads, 1);
@@ -85,14 +85,14 @@ test("missing or malformed public envelope keeps prices unknown without disrupti
   for (const raw of [undefined, "not JSON", '{"group_ratio":{"default":1}}', JSON.stringify({ success: false, data: [price], group_ratio: { default: 1 } })]) {
     const catalog = createCatalog({ explicit: () => ({ pricingGroup: "default" }), loadRegistry: async () => ({}),
       fetchImpl: async () => Response.json({ data: [row] }), site: { request: async () => ({ data: [price], raw }) } });
-    const result = await catalog({}, account);
+    const result = await catalog({}, account, { refresh: true });
     assert.deepEqual(Object.keys(result), [row.id]); assert.equal(result[row.id].cost, undefined);
   }
 });
 
 test("successful empty or keyless account catalogs still perform no pricing read", async () => {
   const catalog = createCatalog({ site: { request: () => assert.fail("no pricing read") }, loadRegistry: () => assert.fail("no registry read"), fetchImpl: async () => Response.json({ data: [] }) });
-  assert.deepEqual(await catalog({}, account), {});
+  assert.deepEqual(Object.keys(await catalog({}, account, { refresh: true })), []);
   assert.deepEqual(await catalog({}, { hasModelKey: false }), {});
 });
 
@@ -100,5 +100,5 @@ test("pricing cancellation is observable and never publishes a guessed price", a
   const controller = new AbortController();
   const catalog = createCatalog({ explicit: () => ({ pricingGroup: "default" }), loadRegistry: async () => ({}),
     fetchImpl: async () => Response.json({ data: [row] }), site: { request: async () => { controller.abort(new Error("synthetic cancel")); throw controller.signal.reason; } } });
-  await assert.rejects(catalog({}, account, { signal: controller.signal }), /synthetic cancel/);
+  await assert.rejects(catalog({}, account, { refresh: true, signal: controller.signal }), /synthetic cancel/);
 });

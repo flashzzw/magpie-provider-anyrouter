@@ -47,8 +47,9 @@ test("a modern PAT needs no UID or model key and reads daily spend by default", 
   const quota = await f.hooks.auth.usage(getAuth);
   assert.equal(quota.balance, "$1.00");
   assert.match(quota.windows.find(w => w.name === "今日消耗")?.display ?? "", /^\$0\.25/);
-  assert.equal(accountCapabilities(saved).checkin, true);
-  assert.deepEqual(await f.hooks.auth.calls(getAuth), { calls: [] });
+  assert.equal(accountCapabilities(saved).usage, true);
+  assert.equal(f.hooks.auth.calls, undefined);
+  assert.equal(f.hooks.auth.checkin, undefined);
   assert.deepEqual(f.requests, ["/api/user/self", "/api/user/self", "/api/log/self"]);
 });
 

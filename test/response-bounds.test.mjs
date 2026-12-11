@@ -142,6 +142,69 @@ test('Known JSON errors retain the existing HTTP400 and HTTP429 inspection scope
   }
 });
 
+test("HTTP 429 channel concurrency refusals signal a short rate limit with a standard retry delay", async () => {
+  const message = "Channel concurrent session limit reached (request id: synthetic-concurrency)";
+  const refusal = { error: { message, type: "new_api_error", code: "channel_error" } };
+  const date = "Fri, 11 Dec 2026 10:00:20 GMT";
+  for (const [wait, expected] of [
+    [{}, "10"],
+    [{ "retry-after": "13", "retry-after-ms": "500" }, "13"],
+    [{ "retry-after": date }, date],
+    [{ "retry-after-ms": "2501", "x-ms-retry-after-ms": "4001" }, "5"],
+    [{ "retry-after": "unknown", "retry-after-ms": "2501" }, "3"],
+    [{ "retry-after": "unknown", "retry-after-ms": "-3" }, "10"],
+  ]) {
+    const original = Response.json(refusal, { status: 429, headers: { etag: '"upstream-body"', ...wait } });
+    const result = await explainResponse(original);
+    assert.equal(result.status, 429);
+    assert.equal(result.headers.get("retry-after"), expected);
+    assert.equal(result.headers.has("retry-after-ms"), false);
+    assert.equal(result.headers.has("x-ms-retry-after-ms"), false);
+    assert.equal(result.headers.has("etag"), false);
+    const { error } = await result.json();
+    assert.equal(error.type, "rate_limit_error");
+    assert.match(error.message, /rate limit/i);
+    assert.equal(error.upstream, message);
+  }
+  const gemini = await explainResponse(Response.json(refusal, { status: 429 }), { protocol: "gemini", retryAfterSeconds: 4 });
+  assert.equal(gemini.headers.get("retry-after"), "4");
+  const { error } = await gemini.json();
+  assert.equal(error.code, 429);
+  assert.equal(error.status, "RESOURCE_EXHAUSTED");
+});
+
+test("channel concurrency advice requires an explicit HTTP 429 without a business failure or output", async () => {
+  const message = "Channel concurrent session limit reached";
+  for (const [status, body] of [
+    [200, { error: { message } }],
+    [400, { error: { message } }],
+    [429, { message }],
+    [429, { error: { message, code: "insufficient_quota" } }],
+    [429, { error: { message: "Anyrouter: Too many concurrent sessions, please retry later", code: "insufficient_quota" } }],
+    [403, { error: { message: "Anyrouter: Too many concurrent sessions, please retry later", type: "new_api_error" } }],
+    [429, { error: { message: `${message}. Plan quota exhausted.` } }],
+    [429, { error: { message }, output: [{ type: "message", content: "already sent" }] }],
+    [429, { error: { message: "Request rate limit reached" } }],
+  ]) {
+    const original = Response.json(body, { status });
+    assert.equal(await explainResponse(original), original);
+    assert.equal(original.headers.has("retry-after"), false);
+  }
+});
+
+test("both AnyRouter concurrent-session phrasings signal a short rate limit", async () => {
+  for (const phrase of ["Too many concurrent sessions", "Channel concurrent session limit reached"]) {
+    for (const message of [`Anyrouter: ${phrase}, please retry later`, `${phrase}, please retry later. (request id: synthetic-concurrency)`]) {
+      const result = await explainResponse(Response.json({ error: { message, type: "new_api_error" } }, { status: 429 }));
+      assert.equal(result.status, 429);
+      assert.equal(result.headers.get("retry-after"), "10", message);
+      const { error } = await result.json();
+      assert.equal(error.type, "rate_limit_error", message);
+      assert.equal(error.upstream, message);
+    }
+  }
+});
+
 test('JSON reader errors fail open and preserve the original read error', async () => {
   const problem = new Error('fixture source broke');
   const original = new Response(new ReadableStream({ start(c) { c.error(problem); } }), {
