@@ -20,7 +20,8 @@ for (let i = 0; i < args.length; i++) {
   else if (args[i] === "--no-import") skipImport = true;
   else throw new Error(`Unknown package-check option: ${args[i]}`);
 }
-const documents = ["CHANGELOG.md", "content-filter.example.json", "DESIGN.md", "icon.png", "index.mjs", "LICENSE", "package.json", "README.md", "SECURITY.md", "UPSTREAM.md"];
+const panelFiles = ["panel/model-streaming.html", "panel/model-streaming.js"];
+const documents = ["CHANGELOG.md", "content-filter.example.json", "DESIGN.md", "icon.png", "index.mjs", "LICENSE", "package.json", "README.md", "SECURITY.md", "UPSTREAM.md", ...panelFiles];
 const posix = name => name.split(path.sep).join("/").replace(/^\.\//, "");
 const inside = (root, name) => {
   const file = path.resolve(root, name), relative = path.relative(root, file);
@@ -43,6 +44,8 @@ async function inspect(root) {
   assert.equal(pkg.engines?.node, ">=20.3.0");
   assert.equal(pkg.magpie?.name, "AnyRouter");
   assert.ok(pkg.magpie?.summary?.zh && pkg.magpie?.summary?.en && pkg.magpie?.icon);
+  assert.deepEqual(pkg.magpie?.panels?.map(({ slot, file }) => [slot, file]), [["provider", panelFiles[0]]]);
+  assert.ok(panelFiles.every(file => pkg.files?.includes(file)));
   assert.ok(Number.isSafeInteger(pkg.magpie.maxConcurrency) && pkg.magpie.maxConcurrency > 0);
   assert.deepEqual(Object.keys(pkg.dependencies ?? {}), ["tough-cookie"]);
   assert.match(pkg.dependencies["tough-cookie"], /^\^6\./);
@@ -52,7 +55,7 @@ async function inspect(root) {
   assert.ok(pkg.files?.includes("lib/*.mjs"), "Runtime whitelist must exclude private JSON files.");
   assert.equal(pkg.files?.includes("lib/"), false);
   for (const name of documents) await regular(root, name);
-  const seen = new Set(), queue = ["index.mjs"], modules = [];
+  const seen = new Set(), queue = ["index.mjs"], modules = [inside(root, panelFiles[1])];
   while (queue.length) {
     const name = posix(path.normalize(queue.shift()));
     if (seen.has(name)) continue;

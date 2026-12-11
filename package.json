@@ -24,7 +24,9 @@
     "content-filter.example.json",
     "icon.png",
     "index.mjs",
-    "lib/*.mjs"
+    "lib/*.mjs",
+    "panel/model-streaming.html",
+    "panel/model-streaming.js"
   ],
   "keywords": [
     "magpie",
@@ -39,6 +41,14 @@
   "license": "MIT",
   "magpie": {
     "name": "AnyRouter",
+    "panels": [
+      {
+        "slot": "provider",
+        "file": "panel/model-streaming.html",
+        "title": "Model streaming",
+        "titles": { "zh": "模型流式输出" }
+      }
+    ],
     "summary": {
       "zh": "AnyRouter PAT 连接、余额与用量、模型 Key 导入和本地启停，以及 Claude/GPT/Gemini 推理。",
       "en": "AnyRouter PAT login, balance and usage, optional model key import and pause controls, and Claude/GPT/Gemini inference."

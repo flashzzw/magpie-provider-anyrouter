@@ -6,7 +6,7 @@
 
 - 历史代码基线为 [roiding/opencode-anyrouter-auth](<https://github.com/roiding/opencode-anyrouter-auth>) 的 0.1.0 研究样本。本包保留其 MIT 版权通知 `Copyright (c) 2026 alexcarterio and contributors`。
 - [AgentRouter 参考](<https://github.com/ZhaoJun233/agentrouter-magpie-plugin>)是 MIT 许可；历史保护模块基线为 `6713ffa`（0.1.10），本轮参考为 `a61d075`（0.1.13）。保护模块包含直接复用或改编，**不能声称所有参考都没有源码进入本包**。
-- 当前[有界读取模块](<lib/body-inspection.mjs>)与[参考仓库中的同名模块](<https://github.com/ZhaoJun233/agentrouter-magpie-plugin>) SHA-256 完全一致：`dcee95c6c9e5b08c72284bad55e1c023dbf077ca8f17f34ed40859c9d6073b3e`。文字保护、便携历史、诊断和修复也参考／改编 MIT 实现；站点契约与后续加固按 AnyRouter 的实际行为重写。
+- [有界读取模块](<lib/body-inspection.mjs>)的快照基线与[参考仓库中的同名模块](<https://github.com/ZhaoJun233/agentrouter-magpie-plugin>)具有相同 SHA-256 `dcee95c6c9e5b08c72284bad55e1c023dbf077ca8f17f34ed40859c9d6073b3e`。当前实现还支持直接读取待转换的完整响应。文字保护、便携历史、诊断和修复也参考或改编自 MIT 实现。
 - [许可证](<LICENSE>)保留原 MIT 通知，并增加 `Portions Copyright (c) 2026 ZhaoJun233`；再分发须保留这些通知与许可文本。
 - 站点公开图标／商标的权利归各自权利人，不因代码的 MIT 许可而转让。
 
@@ -22,6 +22,7 @@
 | [anyrouter-cpa-plugin](<https://github.com/qizhuxu/anyrouter-cpa-plugin>)、[magpie-api-checkin](<https://github.com/awsl404/magpie-api-checkin>)、[magpie-anyrouter-compat](<https://github.com/JinPen-G/magpie-anyrouter-compat>) | 历史行为研究与兼容思路，不把这些项目的功能未经验证地照搬。 |
 | [all-api-hub](<https://github.com/qixing-jk/all-api-hub>) | 只读行为参考；AGPL 源码不作为本 MIT 包的复制来源。 |
 | [Bun 配置文档](<https://bun.com/docs/runtime/bunfig>) | 验证 runtime preload 的局部配置与全局包管理配置不同；最终仍以本机 CLI 实测 cwd 和 fence 标记为准。 |
+| [Magpie 0.1.5560 供应商面板](<https://github.com/yetone/magpie/blob/v0.1.5560/docs/subsystems/plugin-runtime.md#L289-L314>)、[完整响应的流式事件](<https://github.com/yetone/magpie/blob/v0.1.5560/internal/gateway/whole_stream.go>) | 供应商面板、包选项保存和原生协议事件顺序的行为参考。AnyRouter 在插件转发入口按模型应用规则。 |
 
 运行时依赖 `tough-cookie` 6；版本／传递依赖见[锁文件](<pnpm-lock.yaml>)。其源代码不手工塞入本包 tarball，安装后的依赖保留各自许可证。禁止把安装脚本、第三方账号工具或遥控脚本隐式加入运行时。
 

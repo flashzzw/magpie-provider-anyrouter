@@ -9,6 +9,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
+import { wholeReplies } from "./whole-model-replies.mjs";
 
 export const root = fileURLToPath(new URL("../../", import.meta.url));
 export const preload = fileURLToPath(new URL("./host-preload.mjs", import.meta.url));
@@ -103,6 +104,7 @@ export async function openOfflineFixture(bun) {
       if (url.pathname === "/v1/responses") {
         const refusal = state.responseRefusals?.shift();
         if (refusal) return send({ error: refusal.error }, 429, refusal.headers);
+        if (state.wholeModels && JSON.parse(requests.at(-1).body).stream === false) return send(wholeReplies.responses);
         const response = { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "safe-result" }] }], ...(state.responseUsage ? { usage: state.responseUsage } : {}) };
         if (JSON.parse(requests.at(-1).body || "{}").stream === false) return send(response);
         res.writeHead(200, { "content-type": "text/event-stream" });
@@ -119,15 +121,21 @@ export async function openOfflineFixture(bun) {
           res.writeHead(200, { "content-type": "text/event-stream" });
           return res.end(state.geminiFailure === "sse-error" ? frame(failure) : JSON.stringify(failure));
         }
-        const value = { candidates: [{ content: { role: "model", parts: [{ text: "safe-gemini-result" }] }, finishReason: "STOP" }], usageMetadata: { totalTokenCount: 4 } };
+        const value = state.wholeModels ? wholeReplies.gemini : { candidates: [{ content: { role: "model", parts: [{ text: "safe-gemini-result" }] }, finishReason: "STOP" }], usageMetadata: { totalTokenCount: 4 } };
         if (url.pathname.endsWith(":streamGenerateContent")) {
           res.writeHead(200, { "content-type": "text/event-stream" }); return res.end(frame(value));
         }
         return send(value);
       }
       if (url.pathname === "/v1/messages") {
+        if (state.wholeModels && JSON.parse(requests.at(-1).body).stream === false) return send(wholeReplies.anthropic);
         res.writeHead(200, { "content-type": "text/event-stream" });
         return res.end(frame({ type: "content_block_start", index: 0, content_block: { type: "text", text: "safe-claude-result" } }, "content_block_start") + frame({ type: "message_stop" }, "message_stop"));
+      }
+      if (url.pathname === "/v1/chat/completions" && state.wholeModels) {
+        if (JSON.parse(requests.at(-1).body).stream === false) return send(wholeReplies.chat);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        return res.end(frame({ ...wholeReplies.chat, choices: [] }) + "data: [DONE]\n\n");
       }
       send({ success: false, message: "Unexpected offline fixture path" }, 404);
     } catch { if (!res.headersSent) res.writeHead(500); res.end("Fixture handler failed"); }
@@ -177,8 +185,9 @@ export async function loopbackAddress() {
   });
 }
 
-export async function startGateway(binary, fixture, address, env, fence) {
-  const args = process.platform === "darwin" ? ["serve", `--web=${await loopbackAddress()}`] : ["serve"];
+export async function startGateway(binary, fixture, address, env, fence, webAddress) {
+  const web = webAddress ?? (process.platform === "darwin" ? await loopbackAddress() : undefined);
+  const args = web ? ["serve", `--web=${web}`] : ["serve"];
   const child = spawn(binary, args, {
     cwd: fixture.home, env: { ...env, MAGPIE_TEST_FENCE_FILE: fence }, stdio: "ignore", windowsHide: true,
   });

@@ -37,6 +37,131 @@ async function modelFetch(host, model, npm, url, body) {
     body: Buffer.from(JSON.stringify(body)).toString("base64"), session: "synthetic-session", proxy: "direct" });
 }
 
+test("installed host RPC: exact model aliases control streaming independently across all protocols", {
+  skip: hostSkip, timeout: 45000,
+}, async () => withHost(async (host, fixture) => {
+  fixture.state.wholeModels = true;
+  await host.rpc("import", { provider: "anyrouter", key: "anyrouter", auth: { type: "api", key: apiKey } });
+  const base = "https://anyrouter.top";
+  const cases = [
+    ["fixture-responses", "@ai-sdk/openai", `${base}/v1/responses`, /response\.function_call_arguments\.delta/, "/v1/responses"],
+    ["fixture-messages", "@ai-sdk/anthropic", `${base}/v1/messages`, /signature_delta/, "/v1/messages"],
+    ["fixture-chat", "@ai-sdk/openai-compatible", `${base}/v1/chat/completions`, /\[DONE\]/, "/v1/chat/completions"],
+    ["fixture-google", "@ai-sdk/google", `${base}/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse`, /thoughtSignature/, "/v1beta/models/gemini-4-neon:generateContent"],
+  ];
+  for (const [id, npm, url, expected, path] of cases) {
+    const before = fixture.requests.length;
+    const response = await modelFetch(host, id, npm, url, { model: "on-wire-unconfigured", stream: true });
+    assert.equal(head(response).status, 200);
+    assert.match(responseBody(response.events), expected);
+    const generation = fixture.requests.slice(before).filter(req => req.method === "POST");
+    assert.equal(generation.length, 1);
+    assert.equal(generation[0].path, path);
+    if (npm !== "@ai-sdk/google") assert.equal(JSON.parse(generation[0].body).stream, false);
+  }
+  const enabled = await modelFetch(host, "fixture-chat-enabled", "@ai-sdk/openai-compatible", `${base}/v1/chat/completions`, { model: "fixture-chat", stream: true });
+  assert.equal(head(enabled).status, 200);
+  assert.equal(JSON.parse(fixture.requests.at(-1).body).stream, true);
+}, {}, { modelStreaming: { "fixture-responses": false, "fixture-messages": false, "fixture-chat": false, "fixture-google": false } }));
+
+test("isolated Magpie gateway applies model streaming rules saved and reset through the provider panel API", {
+  skip: !binary || !bun ? "Set MAGPIE_TEST_BINARY and MAGPIE_TEST_BUN for offline gateway verification." : false,
+  timeout: 90000,
+}, async () => {
+  const executable = await existingProgram(binary), runtime = await existingProgram(bun);
+  const fixture = await openOfflineFixture(runtime);
+  const address = await loopbackAddress(), webAddress = await loopbackAddress();
+  const webOrigin = `http://${webAddress}`, webKey = "synthetic-model-streaming-web";
+  const env = { ...fixture.env, MAGPIE_ADDR: address, MAGPIE_WEB_KEY: webKey,
+    HTTPS_PROXY: fixture.origin, HTTP_PROXY: fixture.origin, NO_PROXY: "127.0.0.1" };
+  let gateway;
+  try {
+    fixture.state.wholeModels = true;
+    const addFence = path.join(fixture.home, "offline-fence-1.json");
+    const added = await runProgram(executable, ["plugin", "add", root.replace(/[\\/]+$/, "")], {
+      cwd: fixture.home, env: { ...env, MAGPIE_TEST_FENCE_FILE: addFence },
+    });
+    assert.equal(added.code, 0, added.stderr);
+    assert.equal(JSON.parse(await readFile(addFence, "utf8")).origin, fixture.origin);
+    await writeFile(fixture.authPath, JSON.stringify({ anyrouter: { type: "api", key: apiKey } }));
+    const fence = path.join(fixture.home, "offline-fence-2.json");
+    gateway = await startGateway(executable, fixture, address, env, fence, webAddress);
+    const group = await runProgram(executable, ["group", "add", "Fixture", "id=fixture-streaming", "models=anyrouter/gpt-6.1-sol", "routing=order", "stays=off"], { cwd: fixture.home, env });
+    assert.equal(group.code, 0, group.stderr);
+
+    const signIn = await fetch(`${webOrigin}/?k=${webKey}`, { redirect: "manual" });
+    assert.equal(signIn.status, 303);
+    const cookie = signIn.headers.get("set-cookie").split(";", 1)[0];
+    await signIn.body?.cancel();
+    const panels = await fetch(`${webOrigin}/api/plugin-panels`, { headers: { cookie } }).then(response => response.json());
+    const panel = panels.find(item => item.slot === "provider" && item.providers?.includes("anyrouter"));
+    assert.ok(panel, "AnyRouter registers a provider editor panel");
+    const document = await fetch(webOrigin + panel.url).then(response => response.text());
+    assert.match(document, /模型 ID/);
+    assert.match(document, /modelStreaming/);
+    const options = async value => {
+      const reply = await fetch(`${webOrigin}/api/plugin-pages/options`, { method: "POST",
+        headers: { cookie, origin: webOrigin, "content-type": "application/json" },
+        body: JSON.stringify({ spec: panel.spec, options: value }) });
+      assert.equal(reply.status, 200, reply.ok ? undefined : await reply.text());
+      return reply.json();
+    };
+    const send = async (endpoint, body, expected) => {
+      const start = fixture.requests.length;
+      const response = await fetch(gateway.origin + endpoint, { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+      const text = await response.text();
+      assert.equal(response.status, 200, text);
+      assert.match(text, expected);
+      const requests = fixture.requests.slice(start).filter(req => req.method === "POST" && !req.path.endsWith(":countTokens"));
+      assert.equal(requests.length, 1);
+      return requests[0];
+    };
+    const initial = { ...await options(), retryAfterSeconds: 9 };
+    assert.deepEqual(await options({ ...initial, modelStreaming: { "gemini-4-neon": false } }), { ...initial, modelStreaming: { "gemini-4-neon": false } });
+    const gemini = (id, action = "streamGenerateContent") => `/v1beta/models/${id}:${action}?alt=sse`;
+    const contents = { contents: [{ role: "user", parts: [{ text: "fixture" }] }] };
+    const generation = await send(gemini("gemini-4-neon"), contents, /thoughtSignature/);
+    assert.equal(generation.path, "/v1beta/models/gemini-4-neon:generateContent");
+    assert.equal(generation.query, "");
+    assert.match((await send(gemini("gemini-4-carbon"), contents, /thoughtSignature/)).path, /:streamGenerateContent$/);
+    assert.match((await send(gemini("gemini-4-neon", "generateContent"), contents, /usageMetadata/)).path, /:generateContent$/);
+    const gpt = model => ({ model, input: "fixture", stream: true });
+    const claude = { model: "anyrouter/claude-opus-4-6", messages: [{ role: "user", content: "fixture" }], max_tokens: 32, stream: true };
+    const messages = await send("/v1/messages", claude, /safe-claude-result/);
+    assert.equal(JSON.parse(messages.body).stream, true);
+    const direct = await send("/v1/responses", gpt("anyrouter/gpt-6.1-sol"), /safe-result/);
+    assert.equal(JSON.parse(direct.body).stream, true);
+
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    const secondRules = { "gpt-6.1-sol": false, "claude-opus-4-6": false, "fixture-chat": false };
+    assert.deepEqual(await options({ ...initial, modelStreaming: secondRules }), { ...initial, modelStreaming: secondRules });
+    assert.match((await send(gemini("gemini-4-neon"), contents, /thoughtSignature/)).path, /:streamGenerateContent$/);
+    const grouped = await send("/v1/responses", gpt("group/fixture-streaming"), /response\.function_call_arguments\.delta/);
+    assert.equal(JSON.parse(grouped.body).stream, false);
+    const signed = await send("/v1/messages", claude, /signature_delta/);
+    assert.equal(JSON.parse(signed.body).stream, false);
+    const nonstream = await send("/v1/responses", { ...gpt("anyrouter/gpt-6.1-sol"), stream: false }, /^\{.*"total_tokens":14/s);
+    assert.equal(JSON.parse(nonstream.body).stream, false);
+    fixture.state.rows = [{ id: "fixture-chat", supported_endpoint_types: ["chat"], tool_call: true }];
+    const refreshed = await fetch(`${webOrigin}/api/provider/models`, { method: "POST",
+      headers: { cookie, origin: webOrigin, "content-type": "application/json" }, body: JSON.stringify({ id: "anyrouter" }),
+    });
+    const refreshedBody = await refreshed.text();
+    assert.equal(refreshed.status, 200, refreshedBody);
+    assert.match(refreshedBody, /fixture-chat/);
+    const chat = await send("/v1/chat/completions", { model: "anyrouter/fixture-chat", messages: claude.messages,
+      stream: true, stream_options: { include_usage: true } }, /"tool_calls".*"lookup"[\s\S]*"total_tokens":14[\s\S]*\[DONE\]/);
+    assert.equal(chat.path, "/v1/chat/completions");
+    assert.equal(JSON.parse(chat.body).stream, false);
+    assert.equal(Object.hasOwn(JSON.parse(chat.body), "stream_options"), false);
+    assert.equal((await options()).retryAfterSeconds, 9);
+  } finally {
+    await gateway?.close();
+    await fixture.close();
+  }
+});
+
 test("installed host RPC: PAT login, Bearer quota, local Key actions and one fetch per request", {
   skip: hostSkip, timeout: 60000,
 }, async t => withHost(async (host, fixture) => {

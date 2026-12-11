@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>模型流式输出</title>
+  <style>
+    body { margin: 0; }
+    li, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+    ul { list-style: none; padding: 0; margin: .5rem 0; }
+    li { padding: .35rem 0; justify-content: space-between; }
+    li code { overflow-wrap: anywhere; min-width: 0; }
+    p { margin: 0 0 .5rem; }
+    #status { overflow-wrap: anywhere; }
+  </style>
+  <script defer src="_magpie/bridge.js"></script>
+  <script defer src="model-streaming.js"></script>
+</head>
+<body>
+  <p>关闭后，该模型会等待服务商返回完整回复。开启和恢复默认均跟随调用方设置。规则适用于插件下的所有账号。</p>
+  <div class="actions">
+    <label for="model">模型 ID</label>
+    <input id="model" maxlength="256" placeholder="gemini-4-neon" autocomplete="off" disabled>
+    <button id="add-rule" type="button" disabled>添加规则</button>
+  </div>
+  <ul id="rules" aria-label="已配置的模型"></ul>
+  <div class="actions">
+    <button id="save" type="button" disabled>保存流式设置</button>
+    <span id="status" role="status"></span>
+  </div>
+</body>
+</html>

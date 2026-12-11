@@ -57,7 +57,7 @@ try {
   // GNU tar; a drive-letter archive must not be mistaken for host:archive.
   const listed = command("tar", ["-tzf", path.basename(archive)], packed).split(/\r?\n/).filter(Boolean);
   const allowed = new Set(report.files.map(item => `package/${typeof item === "string" ? item : item.path}`));
-  for (const name of listed) assert.ok(allowed.has(name) || name === "package/" || name === "package/lib/", "Unexpected archive member; refuse extraction.");
+  for (const name of listed) assert.ok(allowed.has(name) || ["package/", "package/lib/", "package/panel/"].includes(name), "Unexpected archive member; refuse extraction.");
   command("tar", ["-xzf", path.relative(extracted, archive).split(path.sep).join("/")], extracted);
   const smoke = payload(check(["--root", path.join(extracted, "package"), "--report", reportPath, "--smoke"]));
   assert.equal(smoke.isolatedImport, true);
