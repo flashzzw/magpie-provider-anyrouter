@@ -7,4 +7,4 @@ async function plugin(input = {}, options = {}) {
   return createProvider(input, options);
 }
 
-export default { id: "opencode-anyrouter-auth", server: plugin };
+export default { id: "magpie-provider-anyrouter", server: plugin };

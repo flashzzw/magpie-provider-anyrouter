@@ -1,9 +1,10 @@
 # Changelog
 
-本文件记录 `opencode-anyrouter-auth` 的版本变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
+本文件记录 `magpie-provider-anyrouter` 的版本变更及改名前的发布历史。格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
 ## [Unreleased]
 
+- 仓库与包统一命名为 `magpie-provider-anyrouter`。Magpie 界面继续显示 AnyRouter，供应商 ID 为 `anyrouter`。
 - 带模型 Key 的 PAT 账号可在 Magpie 额度卡片暂停或恢复模型访问。额度读取照常，恢复时复用原 Key。
 - 仅在显式刷新时向上游查询模型目录。进程内保留各账号上次成功的结果，含空列表。
 - 移除签到、站外逐条用量同步及供应商内的 Codex 历史清理。历史清理交给 Codex History Filter，保留供应商协议适配和本地词表。

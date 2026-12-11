@@ -1,4 +1,4 @@
-# AnyRouter
+# magpie-provider-anyrouter
 
 面向 **Magpie** 的 AnyRouter（`https://anyrouter.top`）供应商插件，支持 **PAT 连接**、余额、累计及北京时间今日消耗、已有模型 API Key 导入，以及 Claude / GPT / Gemini 推理。
 
@@ -6,12 +6,10 @@
 
 ## 安装
 
-### 从 GitHub 安装 0.3.1
-
-此命令安装历史发布版。下文的模型 Key 暂停、恢复及手动模型刷新行为对应当前源码。
+### 从 GitHub 安装
 
 ```sh
-magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.3.1
+magpie plugin add github:flashzzw/magpie-provider-anyrouter
 magpie plugin login anyrouter
 magpie quota anyrouter --json
 ```
@@ -20,7 +18,7 @@ magpie quota anyrouter --json
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts
-magpie plugin add /absolute/path/to/opencode-anyrouter-auth
+magpie plugin add /absolute/path/to/magpie-provider-anyrouter
 magpie plugin login anyrouter
 magpie quota anyrouter --json
 ```

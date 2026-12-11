@@ -4,7 +4,7 @@
 
 Magpie's [plugin documentation](<https://usemagpie.ai/docs/zh/plugins#发布与上架>) supports standalone npm or GitHub packages. For a GitHub plugin, keep the package manifest at repository root and commit the directly loadable entry/runtime files. A `magpie-plugin` repository topic enables the **unofficial GitHub discovery** section; it does not imply official review or recommendation-list acceptance.
 
-This project publishes from [Guardinary/opencode-anyrouter-auth](<https://github.com/Guardinary/opencode-anyrouter-auth>) as a standalone repository, not a GitHub fork. Each published version has a tagged GitHub Release with the package tarball and SHA-256 checksum. Publication does not include the same-name upstream npm package or a recommendation-registry PR.
+The standalone source repository is [flashzzw/magpie-provider-anyrouter](<https://github.com/flashzzw/magpie-provider-anyrouter>). Tagged releases from before the rename remain available in [Guardinary/opencode-anyrouter-auth](<https://github.com/Guardinary/opencode-anyrouter-auth/releases>). Each published version has a tagged GitHub Release with the package tarball and SHA-256 checksum.
 
 ## Repository contents
 
@@ -32,8 +32,8 @@ For this repository, the official discovery topic is `magpie-plugin`. Use a desc
 ## Consumer installation
 
 ```sh
-magpie plugin add github:Guardinary/opencode-anyrouter-auth#v0.2.7
+magpie plugin add github:flashzzw/magpie-provider-anyrouter
 magpie plugin login anyrouter
 ```
 
-Removing the tag suffix follows default-branch updates. Installation downloads a package/dependencies; logging in and querying an account are separate user-controlled operations. A repository Release does not upgrade an already configured production gateway.
+This command follows default-branch updates. Add `#v<version>` once the new repository has a tagged release that you want to pin. Installation downloads a package and dependencies, and account operations use separate Magpie commands. A repository Release does not upgrade an already configured production gateway.

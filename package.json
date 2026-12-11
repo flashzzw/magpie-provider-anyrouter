@@ -1,5 +1,5 @@
 {
-  "name": "opencode-anyrouter-auth",
+  "name": "magpie-provider-anyrouter",
   "version": "0.3.1",
   "description": "AnyRouter provider for Magpie with PAT login, balance and usage, optional model keys, and Claude/GPT/Gemini routing.",
   "type": "module",
@@ -27,8 +27,6 @@
     "lib/*.mjs"
   ],
   "keywords": [
-    "opencode",
-    "opencode-plugin",
     "magpie",
     "anyrouter",
     "claude-code",
@@ -55,7 +53,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Guardinary/opencode-anyrouter-auth.git"
+    "url": "git+https://github.com/flashzzw/magpie-provider-anyrouter.git"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org"

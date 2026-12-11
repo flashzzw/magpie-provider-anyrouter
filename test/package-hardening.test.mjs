@@ -19,7 +19,7 @@ test("package gate validates source metadata, runtime graph and no-network impor
   const result = run();
   assert.equal(result.status, 0);
   const value = JSON.parse(result.stdout);
-  assert.equal(value.package, "opencode-anyrouter-auth");
+  assert.equal(value.package, "magpie-provider-anyrouter");
   assert.equal(value.import, true);
   assert.equal(value.runtimeModules, 23);
   assert.equal(value.publishedFiles, 32);

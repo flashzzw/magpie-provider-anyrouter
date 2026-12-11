@@ -34,7 +34,7 @@ async function regular(root, name) {
 }
 async function inspect(root) {
   const pkg = JSON.parse(await readFile(await regular(root, "package.json"), "utf8"));
-  assert.equal(pkg.name, "opencode-anyrouter-auth");
+  assert.equal(pkg.name, "magpie-provider-anyrouter");
   assert.match(pkg.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(pkg.type, "module");
   assert.equal(pkg.main, "./index.mjs");
@@ -90,7 +90,7 @@ async function importCheck(root) {
   globalThis.fetch = () => { throw new Error("Network refused during package import smoke check."); };
   try {
     const entry = await import(pathToFileURL(path.join(root, "index.mjs")).href);
-    assert.equal(entry.default.id, "opencode-anyrouter-auth");
+    assert.equal(entry.default.id, "magpie-provider-anyrouter");
     assert.equal(typeof entry.default.server, "function");
     const hooks = await entry.default.server({}, {}), cfg = {};
     assert.equal(hooks.auth.provider, "anyrouter");
