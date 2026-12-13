@@ -118,6 +118,15 @@ test("a smaller provider context cannot inherit an impossible manufacturer input
   assert.equal(largerInput.limit.context, 0, "do not let a lower-priority context erase the user's explicit input limit");
 });
 
+test("cc-format variants inherit the base model's registry metadata when no exact entry exists", () => {
+  assert.deepEqual(Object.keys(resolve({ id: "gpt-fixture-b-cc-format" }).variants), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(Object.keys(resolve({ id: "gpt-fixture-a-cc-format" }).variants), ["low", "high"],
+    "the corresponding provider registry still wins over the manufacturer profile");
+  const withExact = { openai: { models: { ...registry.openai.models, "gpt-fixture-b-cc-format": profile(["medium"]) } } };
+  assert.deepEqual(Object.keys(resolve({ id: "gpt-fixture-b-cc-format", registry: withExact }).variants), ["medium"],
+    "an explicit cc-format registry entry is not replaced by the base entry");
+});
+
 test("canonical manufacturer prefixes and dated snapshots retain complete model identity", () => {
   assert.deepEqual(Object.keys(resolve({ id: "openai/gpt-fixture-b" }).variants), ["low", "medium", "high", "xhigh"]);
   assert.deepEqual(Object.keys(resolve({ id: "OpenAI/gpt-fixture-b" }).variants), ["low", "medium", "high", "xhigh"]);
