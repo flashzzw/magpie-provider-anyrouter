@@ -15,7 +15,7 @@ async function loader(response, options = {}) {
 
 test("Gemini 4 declarations retain registry-backed friendly names and separate input/output limits", () => {
   const runtime = declaredModels(), config = declaredConfigModels();
-  assert.equal(DECLARED_MODEL_IDS.length, 18);
+  assert.equal(DECLARED_MODEL_IDS.length, 19);
   for (const [id, name, output] of [["gemini-4-carbon", "Gemini 4 Carbon", 32768], ["gemini-4-neon", "Gemini 4 Neon", 65536]]) {
     assert.equal(runtime[id].name, name);
     assert.equal(runtime[id].limit.context, 1048576);

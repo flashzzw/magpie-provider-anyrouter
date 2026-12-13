@@ -5,9 +5,9 @@ import { DECLARED_MODEL_IDS, MODEL_SHAPE, declaredModels } from "../lib/declared
 const RESPONSES_MODELS = ["gpt-5-codex", "gpt-6-astra", "gpt-6.1-sol"];
 const CLAUDE_IDS = DECLARED_MODEL_IDS.filter(id => id.startsWith("claude-"));
 
-test("declaredModels returns the 18 default-group models with complete model shapes", () => {
+test("declaredModels returns the 19 default-group models with complete model shapes", () => {
   const models = declaredModels();
-  assert.equal(Object.keys(models).length, 18);
+  assert.equal(Object.keys(models).length, 19);
   assert.deepEqual(Object.keys(models).sort(), [...DECLARED_MODEL_IDS].sort());
 
   for (const id of DECLARED_MODEL_IDS) {
@@ -42,6 +42,15 @@ test("GPT entries use Responses, Gemini uses Google and Claude/cc-format inherit
   assert.equal(Object.hasOwn(models["gpt-6-astra-cc-format"], "api"), false,
     "gpt-6-astra-cc-format speaks Anthropic Messages and must inherit the provider API");
   assert.ok(models["gpt-6-astra-cc-format"].name.includes("CC"), "cc-format display name is distinct");
+});
+
+test("gemini-4-neon-cc-format mirrors gemini-4-neon limits and capabilities but inherits Anthropic Messages", () => {
+  const models = declaredModels();
+  const neon = models["gemini-4-neon"], cc = models["gemini-4-neon-cc-format"];
+  assert.deepEqual(cc.limit, neon.limit, "same context/output limits as gemini-4-neon");
+  assert.deepEqual(cc.capabilities, neon.capabilities, "same capabilities as gemini-4-neon");
+  assert.equal(Object.hasOwn(cc, "api"), false, "cc-format inherits the provider Anthropic API, not native Google");
+  assert.ok(cc.name.includes("CC"), "cc-format display name is distinct");
 });
 
 test("declaredModels returns fresh top-level and nested limit/capability objects each call", () => {

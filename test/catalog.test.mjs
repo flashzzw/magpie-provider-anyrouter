@@ -17,9 +17,9 @@ const account = (extra = {}) => ({
 
 const provider = () => ({ id: "anyrouter", models: declaredModels() });
 
-test("declared model catalog contains the 18 public AnyRouter models with protocol-specific SDKs", () => {
+test("declared model catalog contains the 19 declared AnyRouter models with protocol-specific SDKs", () => {
   const models = declaredModels();
-  assert.equal(Object.keys(models).length, 18);
+  assert.equal(Object.keys(models).length, 19);
   assert.deepEqual(Object.keys(models), DECLARED_MODEL_IDS);
   assert.equal(models["claude-opus-4-6"].limit.context, 500_000);
   assert.equal(models["claude-opus-4-6"].limit.output, 32_000);
@@ -45,7 +45,7 @@ test("buildCatalog applies declared models, protocol SDKs and the single AnyRout
     api: "https://anyrouter.top/v1",
     models: {}
   });
-  assert.equal(Object.keys(out).length, 18);
+  assert.equal(Object.keys(out).length, 19);
   for (const model of Object.values(out)) {
     assert.equal(model.api.url, model.api.npm === "@ai-sdk/google" ? "https://anyrouter.top/v1beta" : "https://anyrouter.top/v1");
   }
@@ -54,6 +54,17 @@ test("buildCatalog applies declared models, protocol SDKs and the single AnyRout
   assert.equal(out["gpt-5-codex"].api.npm, "@ai-sdk/openai");
   assert.equal(out["gemini-2.5-pro"].api.npm, "@ai-sdk/google");
   assert.equal(out["gpt-6-astra-cc-format"].api.npm, "@ai-sdk/anthropic");
+});
+
+test("discovered gemini-4-neon-cc-format inherits gemini-4-neon limits while keeping Anthropic Messages", () => {
+  const out = buildCatalog([{ id: "gemini-4-neon-cc-format" }], provider(), account());
+  const row = out["gemini-4-neon-cc-format"];
+  assert.equal(row.api.npm, "@ai-sdk/anthropic");
+  assert.equal(row.api.url, "https://anyrouter.top/v1");
+  assert.equal(row.limit.context, 1_048_576);
+  assert.equal(row.limit.output, 65_536);
+  assert.equal(row.capabilities.reasoning, true);
+  assert.ok(row.name.includes("CC"));
 });
 
 test("explicit model overrides keep aliases, SDK, official base URL, headers and limits", () => {
@@ -132,7 +143,7 @@ test("discovery failure falls back to the provider-declared models with a visibl
     loadRegistry: async () => { throw new Error("offline registry"); }
   });
   const out = await catalog(provider(), account(), { refresh: true });
-  assert.equal(Object.keys(out).length, 18);
+  assert.equal(Object.keys(out).length, 19);
   assert.equal(out[Symbol.for("magpie.fellBack")], true);
   assert.equal(out["claude-opus-4-6"].api.npm, "@ai-sdk/anthropic");
 });
